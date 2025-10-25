@@ -41,3 +41,166 @@ export function getCheekEllipses(face: Ellipse): Ellipse[] {
   return [left, right];
 }
 
+export type FaceShape =
+  | "oval"
+  | "round"
+  | "square"
+  | "heart"
+  | "diamond"
+  | "rectangular"
+  | "triangle";
+
+export type FaceMetrics = {
+  length: number;
+  widthTop: number;
+  widthMid: number;
+  widthBottom: number;
+  lengthToWidth: number;
+  topToBottom: number;
+  midToTop: number;
+  midToBottom: number;
+  jawAngleLeft?: number;
+  jawAngleRight?: number;
+};
+
+function toPixels(
+  points: Array<{ x: number; y: number }>,
+  w: number,
+  h: number
+): Array<{ x: number; y: number }> {
+  return points.map((p) => ({ x: p.x * w, y: p.y * h }));
+}
+
+function cross(o: { x: number; y: number }, a: { x: number; y: number }, b: { x: number; y: number }) {
+  return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+}
+
+function convexHull(pts: Array<{ x: number; y: number }>): Array<{ x: number; y: number }> {
+  if (pts.length <= 3) return pts.slice();
+  const p = pts.slice().sort((a, b) => (a.x === b.x ? a.y - b.y : a.x - b.x));
+  const lower: Array<{ x: number; y: number }> = [];
+  for (const pt of p) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], pt) <= 0) lower.pop();
+    lower.push(pt);
+  }
+  const upper: Array<{ x: number; y: number }> = [];
+  for (let i = p.length - 1; i >= 0; i--) {
+    const pt = p[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], pt) <= 0) upper.pop();
+    upper.push(pt);
+  }
+  upper.pop();
+  lower.pop();
+  return lower.concat(upper);
+}
+
+function widthAtY(hull: Array<{ x: number; y: number }>, y0: number): number {
+  if (hull.length < 2) return 0;
+  const xs: number[] = [];
+  for (let i = 0; i < hull.length; i++) {
+    const a = hull[i];
+    const b = hull[(i + 1) % hull.length];
+    if ((a.y <= y0 && b.y > y0) || (b.y <= y0 && a.y > y0)) {
+      const t = (y0 - a.y) / (b.y - a.y);
+      const x = a.x + t * (b.x - a.x);
+      xs.push(x);
+    }
+  }
+  if (xs.length < 2) return 0;
+  xs.sort((a, b) => a - b);
+  return xs[xs.length - 1] - xs[0];
+}
+
+function angle(p: { x: number; y: number }, q: { x: number; y: number }, r: { x: number; y: number }): number {
+  const v1x = p.x - q.x;
+  const v1y = p.y - q.y;
+  const v2x = r.x - q.x;
+  const v2y = r.y - q.y;
+  const dot = v1x * v2x + v1y * v2y;
+  const m1 = Math.hypot(v1x, v1y);
+  const m2 = Math.hypot(v2x, v2y);
+  if (m1 === 0 || m2 === 0) return 180;
+  const cos = Math.max(-1, Math.min(1, dot / (m1 * m2)));
+  return (Math.acos(cos) * 180) / Math.PI;
+}
+
+function estimateJawAngles(hull: Array<{ x: number; y: number }>, minY: number, maxY: number) {
+  const yCut = minY + (maxY - minY) * 0.8;
+  const bottomPts = hull.filter((p) => p.y >= yCut);
+  if (bottomPts.length < 3) return { left: undefined, right: undefined } as const;
+  const leftMost = bottomPts.reduce((a, b) => (a.x < b.x ? a : b));
+  const rightMost = bottomPts.reduce((a, b) => (a.x > b.x ? a : b));
+
+  const li = hull.findIndex((p) => p.x === leftMost.x && p.y === leftMost.y);
+  const ri = hull.findIndex((p) => p.x === rightMost.x && p.y === rightMost.y);
+  const lprev = hull[(li - 1 + hull.length) % hull.length];
+  const lnext = hull[(li + 1) % hull.length];
+  const rprev = hull[(ri - 1 + hull.length) % hull.length];
+  const rnext = hull[(ri + 1) % hull.length];
+  return {
+    left: angle(lprev, leftMost, lnext),
+    right: angle(rprev, rightMost, rnext)
+  } as const;
+}
+
+export function analyzeFaceShape(
+  points: Array<{ x: number; y: number }>,
+  w: number,
+  h: number
+): { shape: FaceShape; metrics: FaceMetrics } {
+  const pts = toPixels(points, w, h);
+  let minY = Infinity,
+    maxY = -Infinity;
+  for (const p of pts) {
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  const L = Math.max(1, maxY - minY);
+  const hull = convexHull(pts);
+  const yTop = minY + 0.2 * L;
+  const yMid = minY + 0.5 * L;
+  const yBot = minY + 0.8 * L;
+  const Wt = widthAtY(hull, yTop);
+  const Wm = widthAtY(hull, yMid);
+  const Wb = widthAtY(hull, yBot);
+  const ltow = L / Math.max(1, Wm);
+  const t2b = Wt / Math.max(1, Wb);
+  const m2t = Wm / Math.max(1, Wt);
+  const m2b = Wm / Math.max(1, Wb);
+  const { left: jawL, right: jawR } = estimateJawAngles(hull, minY, maxY);
+
+  const similar = (a: number, b: number, tol = 0.1) => Math.abs(a - b) / Math.max(a, b, 1) <= tol;
+  const near = (x: number, target: number, tol = 0.15) => Math.abs(x - target) <= tol;
+  const jawSharp = ((jawL ?? 180) < 125) && ((jawR ?? 180) < 125);
+
+  let shape: FaceShape = "oval";
+  if (ltow > 1.55 && similar(Wt, Wm, 0.12) && similar(Wm, Wb, 0.12)) {
+    shape = "rectangular";
+  } else if (near(ltow, 1.0, 0.2) && similar(Wt, Wm, 0.12) && similar(Wm, Wb, 0.12)) {
+    shape = jawSharp ? "square" : "round";
+  } else if (t2b > 1.2 && m2t > 0.9) {
+    shape = "heart";
+  } else if (1 / t2b > 1.2) {
+    shape = "triangle";
+  } else if (m2t > 1.15 && m2b > 1.15) {
+    shape = "diamond";
+  } else if (ltow > 1.3 && Wb < Wm && Wt < Wm && !jawSharp) {
+    shape = "oval";
+  }
+
+  const metrics: FaceMetrics = {
+    length: L,
+    widthTop: Wt,
+    widthMid: Wm,
+    widthBottom: Wb,
+    lengthToWidth: ltow,
+    topToBottom: t2b,
+    midToTop: m2t,
+    midToBottom: m2b,
+    jawAngleLeft: jawL,
+    jawAngleRight: jawR
+  };
+
+  return { shape, metrics };
+}
+

@@ -1,6 +1,7 @@
 import { MessagesAnnotation, StateGraph, START, END } from "@langchain/langgraph";
 // hello world de LangGraph
 const mockLlm = (state: typeof MessagesAnnotation.State) => {
+  void state; // mark as used to satisfy noUnusedParameters
   return { messages: [{ role: "ai", content: "hello world" }] };
 };
 

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { subscribeLandmarks, type LandmarkPayload } from "../events/landmarks";
+import { subscribeLogs, type LogItem } from "../events/logs";
 
 // Aca tambien se mostraran los System Messages del Agente.
 // Por Ejemplo cuando inicie la conversacion por primera vez en ese caso el log mostrara conversacion Iniciada
@@ -8,11 +9,20 @@ import { subscribeLandmarks, type LandmarkPayload } from "../events/landmarks";
 export default function MakeupLogs() {
   const [last, setLast] = useState<LandmarkPayload | null>(null);
   const unsubRef = useRef<(() => void) | null>(null);
+  const unsubLogRef = useRef<(() => void) | null>(null);
+  const [history, setHistory] = useState<LogItem[]>([]);
 
   useEffect(() => {
     unsubRef.current = subscribeLandmarks((payload) => setLast(payload));
+    unsubLogRef.current = subscribeLogs((item) =>
+      setHistory((prev) => {
+        const next = [item, ...prev];
+        return next.slice(0, 20);
+      })
+    );
     return () => {
       unsubRef.current?.();
+      unsubLogRef.current?.();
     };
   }, []);
 
@@ -23,7 +33,7 @@ export default function MakeupLogs() {
     <div className="mt-3 md:mt-4 w-full rounded-lg border border-neutral-800 bg-neutral-900/40 backdrop-blur-sm p-3 md:p-4">
       <div className="flex items-center justify-between mb-2">
         <h3 className="text-sm font-medium text-neutral-100">Logs</h3>
-        <span className="text-[11px] text-neutral-400">{ts}</span>
+        <span className="text-[11px] text-neutral-400 hidden sm:inline">{ts}</span>
       </div>
       <div className="grid grid-cols-2 md:grid-cols-3 gap-2 text-xs text-neutral-300 mb-3">
         <div className="bg-neutral-900/60 border border-neutral-800 rounded-md p-2">
@@ -37,11 +47,19 @@ export default function MakeupLogs() {
           </div>
         </div>
       </div>
-
-      <div className="max-h-48 overflow-auto rounded-md border border-neutral-800 bg-neutral-900/60 p-2 text-[11px] text-neutral-300">
-        <pre className="whitespace-pre-wrap">
-{last ? JSON.stringify(last.points?.slice(0, 64), null, 2) : "Esperando landmarks..."}
-        </pre>
+      {/* Command-like history */}
+      <div className="space-y-1 text-xs text-neutral-300">
+        {history.length === 0 ? (
+          <div className="text-neutral-500">No hay acciones aún</div>
+        ) : (
+          history.map((it, idx) => (
+            <div key={`${it.ts}-${idx}`} className="flex items-center gap-2">
+              <span className="text-[10px] text-neutral-400 w-20 shrink-0">{new Date(it.ts).toLocaleTimeString()}</span>
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-neutral-800/70 border border-neutral-700 text-[10px] text-neutral-200 capitalize">{it.type.replaceAll('_',' ')}</span>
+              <span className="truncate">{it.text}</span>
+            </div>
+          ))
+        )}
       </div>
     </div>
   );

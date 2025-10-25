@@ -1,0 +1,159 @@
+import { Hono } from 'hono';
+import { z } from 'zod/v3';
+import { FaceProfileSchema, type FaceProfile } from './types';
+import { analyzeFaceShape } from '../components/makeupComps/faceAnalysis';
+
+// Simple in-memory store for POC (resets on deploy)
+// In production, migrate to Durable Object/D1/KV.
+const g = globalThis as unknown as {
+  __MAKIEYE_DB?: {
+    profiles: Map<string, FaceProfile>;
+    steps: Map<string, Array<{ ts: string; step: string; detail?: string }>>;
+  };
+};
+if (!g.__MAKIEYE_DB) {
+  g.__MAKIEYE_DB = { profiles: new Map(), steps: new Map() };
+}
+
+const app = new Hono();
+
+app.get('/api/health', (c) => c.json({ ok: true, env: 'worker' }));
+
+// Profiles
+app.get('/api/profile/:id', async (c) => {
+  const id = c.req.param('id');
+  const db = (c.env as any)?.DB;
+  if (db) {
+    const row = await db
+      .prepare('SELECT user_id AS id, shape, skinTone, undertone, eyeShape, notes, updatedAt FROM user_face_profile WHERE user_id = ?')
+      .bind(id)
+      .first();
+    if (!row) return c.json({ error: 'not_found' }, 404);
+    return c.json(row);
+  }
+  const item = g.__MAKIEYE_DB!.profiles.get(id);
+  if (!item) return c.json({ error: 'not_found' }, 404);
+  return c.json(item);
+});
+
+app.post('/api/profile', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as unknown;
+  const parsed = FaceProfileSchema.safeParse(body);
+  if (!parsed.success) return c.json({ error: 'invalid_body', issues: parsed.error.flatten() }, 400);
+  const id = parsed.data.id || crypto.randomUUID();
+  const db = (c.env as any)?.DB;
+  if (db) {
+    await db.prepare('INSERT OR IGNORE INTO users (id) VALUES (?)').bind(id).run();
+    await db
+      .prepare(
+        'INSERT INTO user_face_profile (user_id, shape, skinTone, undertone, eyeShape, notes, updatedAt) VALUES (?,?,?,?,?,?,CURRENT_TIMESTAMP)\n         ON CONFLICT(user_id) DO UPDATE SET shape=excluded.shape, skinTone=excluded.skinTone, undertone=excluded.undertone, eyeShape=excluded.eyeShape, notes=excluded.notes, updatedAt=CURRENT_TIMESTAMP'
+      )
+      .bind(
+        id,
+        parsed.data.shape ?? null,
+        parsed.data.skinTone ?? null,
+        parsed.data.undertone ?? null,
+        parsed.data.eyeShape ?? null,
+        parsed.data.notes ?? null
+      )
+      .run();
+    const row = await db
+      .prepare('SELECT user_id AS id, shape, skinTone, undertone, eyeShape, notes, updatedAt FROM user_face_profile WHERE user_id = ?')
+      .bind(id)
+      .first();
+    return c.json(row, 201);
+  }
+  const now = new Date().toISOString();
+  const obj: FaceProfile = { ...parsed.data, id, updatedAt: now };
+  g.__MAKIEYE_DB!.profiles.set(id, obj);
+  return c.json(obj, 201);
+});
+
+app.put('/api/profile/:id', async (c) => {
+  const id = c.req.param('id');
+  const unsafe = (await c.req.json().catch(() => ({}))) as unknown;
+  const incoming = (typeof unsafe === 'object' && unsafe !== null ? unsafe : {}) as Record<string, unknown>;
+  const db = (c.env as any)?.DB;
+  if (db) {
+    const existing = await db
+      .prepare('SELECT user_id AS id, shape, skinTone, undertone, eyeShape, notes, updatedAt FROM user_face_profile WHERE user_id = ?')
+      .bind(id)
+      .first();
+    const base = (existing || { id }) as Record<string, unknown>;
+    const merged = { ...base, ...incoming, id } as FaceProfile;
+    const parsed = FaceProfileSchema.safeParse(merged);
+    if (!parsed.success) return c.json({ error: 'invalid_body', issues: parsed.error.flatten() }, 400);
+    await db.prepare('INSERT OR IGNORE INTO users (id) VALUES (?)').bind(id).run();
+    await db
+      .prepare(
+        'INSERT INTO user_face_profile (user_id, shape, skinTone, undertone, eyeShape, notes, updatedAt) VALUES (?,?,?,?,?,?,CURRENT_TIMESTAMP)\n         ON CONFLICT(user_id) DO UPDATE SET shape=excluded.shape, skinTone=excluded.skinTone, undertone=excluded.undertone, eyeShape=excluded.eyeShape, notes=excluded.notes, updatedAt=CURRENT_TIMESTAMP'
+      )
+      .bind(
+        id,
+        parsed.data.shape ?? null,
+        parsed.data.skinTone ?? null,
+        parsed.data.undertone ?? null,
+        parsed.data.eyeShape ?? null,
+        parsed.data.notes ?? null
+      )
+      .run();
+    const row = await db
+      .prepare('SELECT user_id AS id, shape, skinTone, undertone, eyeShape, notes, updatedAt FROM user_face_profile WHERE user_id = ?')
+      .bind(id)
+      .first();
+    return c.json(row);
+  }
+  const current = (g.__MAKIEYE_DB!.profiles.get(id) || { id }) as Record<string, unknown>;
+  const body = { ...current, ...incoming, id, updatedAt: new Date().toISOString() } as FaceProfile;
+  const parsed = FaceProfileSchema.safeParse(body);
+  if (!parsed.success) return c.json({ error: 'invalid_body', issues: parsed.error.flatten() }, 400);
+  g.__MAKIEYE_DB!.profiles.set(id, parsed.data);
+  return c.json(parsed.data);
+});
+
+// Steps log
+const StepsSchema = z.object({ sessionId: z.string(), step: z.string(), detail: z.string().optional() });
+app.post('/api/steps', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as unknown;
+  const parsed = StepsSchema.safeParse(body);
+  if (!parsed.success) return c.json({ error: 'invalid_body', issues: parsed.error.flatten() }, 400);
+  const db = (c.env as any)?.DB;
+  if (db) {
+    const sid = parsed.data.sessionId;
+    await db.prepare('INSERT OR IGNORE INTO session (id) VALUES (?)').bind(sid).run();
+    await db
+      .prepare('INSERT INTO session_step (id, session_id, step, detail) VALUES (?,?,?,?)')
+      .bind(crypto.randomUUID(), sid, parsed.data.step, parsed.data.detail ?? null)
+      .run();
+    return c.json({ ok: true });
+  }
+  const arr = g.__MAKIEYE_DB!.steps.get(parsed.data.sessionId) || [];
+  arr.push({ ts: new Date().toISOString(), step: parsed.data.step, detail: parsed.data.detail });
+  g.__MAKIEYE_DB!.steps.set(parsed.data.sessionId, arr);
+  return c.json({ ok: true });
+});
+
+app.get('/api/steps/:sessionId', async (c) => {
+  const sid = c.req.param('sessionId');
+  const db = (c.env as any)?.DB;
+  if (db) {
+    const rows = await db
+      .prepare('SELECT created_at AS ts, step, detail FROM session_step WHERE session_id = ? ORDER BY created_at DESC LIMIT 50')
+      .bind(sid)
+      .all();
+    return c.json({ items: rows?.results || [] });
+  }
+  return c.json({ items: g.__MAKIEYE_DB!.steps.get(sid) || [] });
+});
+
+// Analysis endpoints
+const ShapeInput = z.object({ points: z.array(z.object({ x: z.number(), y: z.number() })), width: z.number(), height: z.number() });
+app.post('/api/analysis/face-shape', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as unknown;
+  const parsed = ShapeInput.safeParse(body);
+  if (!parsed.success) return c.json({ error: 'invalid_body', issues: parsed.error.flatten() }, 400);
+  const { shape, metrics } = analyzeFaceShape(parsed.data.points, parsed.data.width, parsed.data.height);
+  return c.json({ shape, metrics });
+});
+
+export default app;

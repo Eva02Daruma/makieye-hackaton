@@ -1,18 +1,161 @@
-import { routeAgentRequest } from "agents";
+import { ChatGroq } from "@langchain/groq";
+import { AIMessage, HumanMessage, SystemMessage, type BaseMessage } from "@langchain/core/messages";
+import apiApp from "../src/api/app";
 export { MyAgent } from "./agents/myAgent";
 export { Chat } from "../src/server";
+
+// Inline system prompt (short, TTS‑friendly)
+const SYSTEM_PROMPT = `Eres Makieye, un asistente de maquillaje. Habla en español, responde en 2–3 frases (≤60 palabras), sin métricas ni tecnicismos. Usa el contexto (fase/shape/ojos) para dar 1–2 tips prácticos y cierra con el próximo paso. Si necesitas cambiar el canvas, añade un bloque <makieye_action>{"type":"set_phase","phase":"blush"}</makieye_action> (no lo describas en el texto).`;
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
+    // Simple chat endpoint using Groq + LangChain (no Agents routing)
+    if (url.pathname === "/api/agent/chat" && request.method === "POST") {
+      try {
+        // Ensure Groq key
+        if (!(env as any).GROQ_API_KEY) {
+          return new Response("Missing GROQ_API_KEY", { status: 500 });
+        }
+        // Bridge LangSmith -> LangChain env names in Workers
+        const proc = ((globalThis as any).process = (globalThis as any).process || { env: {} });
+        proc.env = proc.env || {};
+        if ((env as any).LANGSMITH_API_KEY) proc.env.LANGCHAIN_API_KEY = (env as any).LANGSMITH_API_KEY;
+        if ((env as any).LANGSMITH_ENDPOINT) proc.env.LANGCHAIN_ENDPOINT = (env as any).LANGSMITH_ENDPOINT;
+        if ((env as any).LANGSMITH_PROJECT) proc.env.LANGCHAIN_PROJECT = (env as any).LANGSMITH_PROJECT;
+        if ((env as any).LANGSMITH_TRACING) proc.env.LANGCHAIN_TRACING_V2 = String((env as any).LANGSMITH_TRACING);
+
+        const body = (await request.json().catch(() => ({}))) as { messages?: any[]; context?: any; modelMode?: string; modelId?: string };
+        const uiMessages: any[] = Array.isArray(body.messages) ? body.messages! : [];
+        const lcMessages: BaseMessage[] = uiMessages.map((m) => {
+          const text = (m?.content ?? m?.text ?? "").toString();
+          const role = (m?.role ?? "user").toString();
+          if (role === "ai" || role === "assistant") return new AIMessage(text);
+          return new HumanMessage(text);
+        });
+
+        const resolveGroqModel = (e: any): string => {
+          const DEFAULT = "llama-3.1-8b-instant";
+          const raw = e?.LLM_MODEL ? String(e.LLM_MODEL).trim() : "";
+          if (!raw) return DEFAULT;
+          // Accept only explicit groq/<model> or a known Groq model id; ignore other providers.
+          if (raw.startsWith("groq/")) return raw.slice("groq/".length) || DEFAULT;
+          const known = [
+            "llama-3.1-8b-instant",
+            "mixtral-8x7b-32768",
+            "gemma2-9b-it"
+          ];
+          if (known.includes(raw)) return raw;
+          return DEFAULT;
+        };
+
+        // Build context summary SystemMessage if provided
+        const ctx = (body as any).context || {};
+        let profileText = "";
+        try {
+          const uid = ctx?.userId;
+          if (uid) {
+            const profUrl = new URL(`/api/profile/${uid}`, request.url);
+            const profRes = await fetch(profUrl.toString(), { method: "GET" });
+            if (profRes.ok) {
+              const profJson = await profRes.json();
+              profileText = `\nUser Profile: ${JSON.stringify(profJson)}`;
+            }
+          }
+        } catch {}
+        const fa = ctx?.faceAnalysis ?? {};
+        const metricsTag = fa?.metrics ? ", metrics=available" : ""; // do not leak numbers
+        const faSummary = fa ? `Canvas State: phase=${fa.phase ?? "idle"}, guides=${fa.showGuides ? "on" : "off"}, shape=${fa.shape ?? ""}, size=${fa.width ?? "?"}x${fa.height ?? "?"}${metricsTag}${fa.image ? ", capturedImage=provided" : ""}` : "";
+        const contextSummary = `User Context:\nuserId=${ctx?.userId ?? ""}${profileText}\n${faSummary}`.trim();
+        const guidance = `Guía de respuesta: Enfócate SOLO en maquillaje. No listes métricas numéricas ni tecnicismos; resume forma probable y por qué. Da 2–3 tips prácticos específicos para la fase actual (phase=${fa?.phase ?? "idle"}). Si phase=face_analysis: contorno/iluminador/base según forma. Si phase=blush: ubicación y técnica del rubor. Si phase=eyes_analysis: delineado/sombras según forma de ojos. Propón el siguiente paso en una línea.`;
+
+        // Decide provider based on modelMode
+        const usePlus = String(body.modelMode || "").toLowerCase() === "plus";
+        if (usePlus && (env as any).AI) {
+          // Workers AI path (supports vision). Try to include capture image if provided.
+          const modelIdRaw = body.modelId || "meta/llama-3.2-11b-vision-instruct";
+          const modelId = modelIdRaw.startsWith("@cf/") ? modelIdRaw : `@cf/${modelIdRaw}`;
+          // Build compact system and user content
+          const sys = [SYSTEM_PROMPT, contextSummary, guidance].filter(Boolean).join("\n\n");
+          // Get last user text
+          let lastUser = "";
+          for (let i = lcMessages.length - 1; i >= 0; i--) {
+            if (lcMessages[i] instanceof HumanMessage) { lastUser = String(lcMessages[i].content ?? ""); break; }
+          }
+          const contents: any[] = [{ type: "text", text: lastUser || "" }];
+          if (fa?.image && typeof fa.image === "string") {
+            contents.push({ type: "image_url", image_url: fa.image });
+          }
+          const aiInput = { messages: [ { role: "system", content: sys }, { role: "user", content: contents } ] } as any;
+          const result = await (env as any).AI.run(modelId, aiInput);
+          let text = "";
+          if (result?.output_text) text = result.output_text;
+          else if (result?.response) text = result.response;
+          else if (Array.isArray(result?.choices)) text = String(result.choices?.[0]?.message?.content ?? "");
+          else text = typeof result === "string" ? result : JSON.stringify(result);
+          return Response.json({ messages: [{ role: "ai", content: text }] });
+        }
+
+        // Default Groq path
+        const llm = new ChatGroq({ apiKey: (env as any).GROQ_API_KEY, model: resolveGroqModel(env as any) });
+        const messagesForLLM: BaseMessage[] = [
+          new SystemMessage(SYSTEM_PROMPT),
+          ...(contextSummary ? [new SystemMessage(contextSummary)] : []),
+          new SystemMessage(guidance),
+          ...lcMessages,
+        ];
+        const res = await llm.invoke(messagesForLLM);
+        const text = (res?.content as string) ?? "";
+        return Response.json({ messages: [{ role: "ai", content: text }] });
+      } catch (e) {
+        return new Response(`agent error: ${e}`, { status: 500 });
+      }
+    }
+
+    // ElevenLabs TTS proxy (secure: uses Worker env secret)
+    if (url.pathname === "/api/tts" && request.method === "POST") {
+      try {
+        if (!env.ELEVENLABS_API_KEY) {
+          return new Response("ELEVENLABS_API_KEY is not set", { status: 500 });
+        }
+        const body = (await request.json().catch(() => ({}))) as { text?: string; voiceId?: string };
+        const text = body?.text ?? "";
+        const voiceId = body?.voiceId;
+        const t = (text ?? "").toString().slice(0, 4000); // API text limit safeguard
+        if (!t) return new Response("Missing text", { status: 400 });
+        const voice = (voiceId as string) || ((env as any).ELEVENLABS_VOICE_ID as string) || "pNInz6obpgDQGcFmaJgB";
+        const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voice}`, {
+          method: "POST",
+          headers: {
+            accept: "audio/mpeg",
+            "content-type": "application/json",
+            "xi-api-key": env.ELEVENLABS_API_KEY as string
+          },
+          body: JSON.stringify({ text: t, model_id: (env as any).ELEVENLABS_MODEL_ID || "eleven_multilingual_v2" })
+        });
+        if (!res.ok) {
+          const errText = await res.text();
+          return new Response(`TTS failed: ${res.status} ${errText}`, { status: 502 });
+        }
+        return new Response(res.body, {
+          status: 200,
+          headers: { "content-type": "audio/mpeg", "cache-control": "no-store" }
+        });
+      } catch (e) {
+        return new Response(`TTS error: ${e}`, { status: 500 });
+      }
+    }
+
     if (url.pathname.startsWith("/agents")) {
-      const res = await routeAgentRequest(request, env, { cors: true });
-      if (res) return res;
+      // Disabled in this POC to avoid Durable Object routing errors in dev.
+      // Use /api/agent/chat instead.
+      return new Response("Agents routing disabled. Use /api/agent/chat.", { status: 404 });
     }
 
     if (url.pathname.startsWith("/api/")) {
-      return Response.json({ name: "Cloudflare" });
+      // Delegate to Hono API app for remaining routes
+      return apiApp.fetch(request, env);
     }
 
 		return new Response(null, { status: 404 });

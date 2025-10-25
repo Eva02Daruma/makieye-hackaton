@@ -1,34 +1,40 @@
 import { Agent } from "agents";
 import { MessagesAnnotation, StateGraph, START, END } from "@langchain/langgraph";
 import { ChatGroq } from "@langchain/groq";
+import { ChatOpenAI } from "@langchain/openai";
+import { AIMessage, HumanMessage, SystemMessage, type BaseMessage } from "@langchain/core/messages";
 
 // Estado mínimo para futuros features (persistencia si se requiere)
 type State = Record<string, unknown>;
+const instructions = 'Si el usuario no ha iniciado sesion debes notificarlo e mencionar que debe iniciar sesion para continuar';
 
-const SYSTEM_PROMPT = `
-Eres Makieye, un agente de belleza que guía maquillaje personalizado usando un canvas con MediaPipe.
-Reglas clave:
-- Guía paso a paso y adapta indicaciones a los rasgos del usuario.
-- No coloques controles en el canvas: es solo guía visual.
-- Colores UI: holo/transparente con efecto vidrio.
-- Puedes pedir activar herramientas (rubor, intensidad, auto color, landmarks) que el sistema aplicará.
-- Responde de forma breve y en español latino.
-`;
+const SYSTEM_PROMPT = 
+`Eres Makieye, un asistente de maquillaje.
+se":"blush"}</makieye_action> (no lo describas en el texto). ${instructions}`;
+
+
+
 
 function buildGraph(env: Env) {
-  const modelName = (env as any).LLM_MODEL || "groq/llama-3.1-70b-versatile";
-  const llm = new ChatGroq({ apiKey: (env as any).GROQ_API_KEY, model: modelName });
+  const raw = (env as any).LLM_MODEL as string | undefined;
+  const lm = (raw || "groq/llama-3.1-8b-instant").trim();
+  let llm: any;
+  if (lm.startsWith("openai/")) {
+    const model = lm.slice("openai/".length) || "gpt-4o-mini";
+    llm = new ChatOpenAI({ apiKey: (env as any).OPENAI_API_KEY, model });
+  } else if (lm.startsWith("groq/")) {
+    const model = lm.slice("groq/".length) || "llama-3.1-8b-instant";
+    llm = new ChatGroq({ apiKey: (env as any).GROQ_API_KEY, model });
+  } else {
+    // Default: Groq instant
+    llm = new ChatGroq({ apiKey: (env as any).GROQ_API_KEY, model: "llama-3.1-8b-instant" });
+  }
 
-  const llmNode = async (state: typeof MessagesAnnotation.State) => {
-    const msgs = (state.messages as any[]) || [];
-    // Obtén el último mensaje del usuario o concatena breve contexto
-    const lastUser = [...msgs].reverse().find((m) => m.role === "user" || m.role === "human");
-    const userText = (lastUser?.content as string) || "Hola";
-
-    const prompt = `${SYSTEM_PROMPT}\nUsuario: ${userText}`;
-    const res = await llm.invoke(prompt);
-    const content = typeof res?.content === "string" ? res.content : JSON.stringify(res?.content);
-    return { messages: [{ role: "ai", content }] } as Partial<typeof MessagesAnnotation.State>;
+  const llmNode = async (state: { messages: BaseMessage[] }) => {
+    const inputMessages: BaseMessage[] = state.messages ?? [];
+    const res = await llm.invoke([new SystemMessage(SYSTEM_PROMPT), ...inputMessages]);
+    // res es un AIMessage; devolvemos como parte del estado
+    return { messages: [res] } as unknown as Partial<typeof MessagesAnnotation.State>;
   };
 
   return new StateGraph(MessagesAnnotation)
@@ -41,16 +47,67 @@ function buildGraph(env: Env) {
 export class MyAgent extends Agent<Env, State> {
   initialState: State = {};
 
+  private async obtainUserData(request: Request, userId?: string): Promise<any | null> {
+    try {
+      if (!userId) return null;
+      const profUrl = new URL(`/api/profile/${userId}`, request.url);
+      const res = await fetch(profUrl.toString(), { method: "GET" });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    }
+  }
+
+  private obtainPhotoFromContext(ctx: any): string | undefined {
+    const img = ctx?.faceAnalysis?.image;
+    return typeof img === "string" && img.startsWith("data:image/") ? img : undefined;
+  }
+
+  private buildContextSummary(ctx: any, profile: any): string {
+    const fa = ctx?.faceAnalysis ?? {};
+    const lines: string[] = [];
+    if (ctx?.userId) lines.push(`userId=${ctx.userId}`);
+    if (profile) lines.push(`User Profile=${JSON.stringify(profile)}`);
+    const parts: string[] = [];
+    if (fa?.phase) parts.push(`phase=${fa.phase}`);
+    parts.push(`guides=${fa?.showGuides ? "on" : "off"}`);
+    if (fa?.shape) parts.push(`shape=${fa.shape}`);
+    if (fa?.width && fa?.height) parts.push(`size=${fa.width}x${fa.height}`);
+    if (this.obtainPhotoFromContext(ctx)) parts.push("capturedImage=provided");
+    if (parts.length) lines.push(`Canvas State: ${parts.join(", ")}`);
+    return lines.length ? `User Context:\n${lines.join("\n")}` : "";
+  }
+
   // HTTP endpoint para invocar el grafo (POC no-streaming)
   async onRequest(request: Request) {
     const url = new URL(request.url);
     if (request.method === "POST" && url.pathname.endsWith("/chat")) {
       try {
-        const body = await request.json().catch(() => ({ messages: [] }));
-        const messages = Array.isArray(body?.messages) ? body.messages : [];
+        const raw = await request.json().catch(() => ({}));
+        const body = (raw ?? {}) as { messages?: any[]; context?: any };
+        const uiMessages: any[] = Array.isArray(body.messages) ? body.messages! : [];
+        // Convertir mensajes UI -> BaseMessage[]
+        const lcMessages: BaseMessage[] = uiMessages
+          .map((m) => {
+            const text = (m?.content ?? m?.text ?? "").toString();
+            const role = (m?.role ?? "user").toString();
+            if (role === "ai" || role === "assistant") return new AIMessage(text);
+            return new HumanMessage(text);
+          });
+
+        // Build context SystemMessage (no números crudos ni landmarks)
+        const ctx = (body as any).context || {};
+        const profile = await this.obtainUserData(request, ctx?.userId);
+        const contextSummary = this.buildContextSummary(ctx, profile);
+
         const graph = buildGraph(this.env as unknown as Env);
-        const result = await graph.invoke({ messages });
-        return Response.json(result);
+        const withContext = contextSummary ? [new SystemMessage(contextSummary), ...lcMessages] : lcMessages;
+        const result = await graph.invoke({ messages: withContext } as any);
+        const msgs = (result as any)?.messages ?? [];
+        const last = Array.isArray(msgs) ? msgs[msgs.length - 1] : null;
+        const text = last?.content ?? "";
+        return Response.json({ messages: [{ role: "ai", content: text }] });
       } catch (e) {
         return new Response(`Graph error: ${e}`, { status: 500 });
       }

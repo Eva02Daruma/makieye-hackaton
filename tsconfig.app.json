@@ -29,6 +29,8 @@
   },
   "include": ["src"],
   "exclude": [
-    "src/importedFromAgentStarter/app.tsx"
+    "src/importedFromAgentStarter/app.tsx",
+    "src/importedFromAgentStarter/providers/**",
+    "src/components/memoized-markdown.tsx"
   ]
 }
