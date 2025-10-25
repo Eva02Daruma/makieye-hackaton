@@ -1,0 +1,94 @@
+import { type Schedule } from "agents";
+import { getSchedulePrompt } from "agents/schedule";
+import { AIChatAgent } from "agents/ai-chat-agent";
+import {
+  generateId,
+  streamText,
+  type StreamTextOnFinishCallback,
+  stepCountIs,
+  createUIMessageStream,
+  convertToModelMessages,
+  createUIMessageStreamResponse,
+  type ToolSet
+} from "ai";
+import { openai } from "@ai-sdk/openai";
+import { tools } from "./tools";
+// import { env } from "cloudflare:workers";
+
+const model = openai("gpt-4o-2024-11-20");
+// Cloudflare AI Gateway
+// const openai = createOpenAI({
+//   apiKey: env.OPENAI_API_KEY,
+//   baseURL: env.GATEWAY_BASE_URL,
+// });
+
+/**
+ * Chat Agent implementation that handles real-time AI chat interactions
+ */
+export class Chat extends AIChatAgent<any> {
+  /**
+   * Handles incoming chat messages and manages the response stream
+   */
+  async onChatMessage(
+    onFinish: StreamTextOnFinishCallback<ToolSet>,
+    _options?: { abortSignal?: AbortSignal }
+  ) {
+    // const mcpConnection = await this.mcp.connect(
+    //   "https://path-to-mcp-server/sse"
+    // );
+
+    // Collect all tools, including MCP tools
+    const allTools = {
+      ...tools,
+      ...this.mcp.getAITools()
+    };
+
+    const stream = createUIMessageStream({
+      execute: async ({ writer }: any) => {
+        // Use current messages directly (starter utils removed)
+        const processedMessages = this.messages;
+
+        const result = streamText({
+          system: `You are a helpful assistant that can do various tasks... 
+
+${getSchedulePrompt({ date: new Date() })}
+
+If the user asks to schedule a task, use the schedule tool to schedule the task.
+`,
+
+          messages: convertToModelMessages(processedMessages),
+          model,
+          tools: allTools,
+          // Type boundary: streamText expects specific tool types, but base class uses ToolSet
+          // This is safe because our tools satisfy ToolSet interface (verified by 'satisfies' in tools.ts)
+          onFinish: onFinish as unknown as StreamTextOnFinishCallback<
+            typeof allTools
+          >,
+          stopWhen: stepCountIs(10)
+        });
+
+        writer.merge(result.toUIMessageStream());
+      }
+    });
+
+    return createUIMessageStreamResponse({ stream });
+  }
+  async executeTask(description: string, _task: Schedule<string>) {
+    await this.saveMessages([
+      ...this.messages,
+      {
+        id: generateId(),
+        role: "user",
+        parts: [
+          {
+            type: "text",
+            text: `Running scheduled task: ${description}`
+          }
+        ],
+        metadata: {
+          createdAt: new Date()
+        }
+      }
+    ]);
+  }
+}

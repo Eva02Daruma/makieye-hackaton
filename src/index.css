@@ -1,3 +1,23 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Light/Dark defaults */
+:root {
+  color-scheme: light dark;
+}
+
+html, body, #root {
+  height: 100%;
+}
+
+/* Minimal scroll style */
+* {
+  scrollbar-width: thin;
+  /* Tailwind will process utilities; keep a safe fallback color here */
+  scrollbar-color: #9ca3af transparent;
+}
+
 :root {
   font-family: system-ui, Avenir, Helvetica, Arial, sans-serif;
   line-height: 1.5;
