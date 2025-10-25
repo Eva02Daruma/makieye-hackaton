@@ -12,6 +12,7 @@
 		"bindings": [
 			{ "name": "MyAgent", "class_name": "MyAgent" },
 			{ "name": "Chat", "class_name": "Chat" }
+
 		]
 	},
 	"migrations": [
@@ -29,6 +30,20 @@
 	},
 	"observability": {
 		"enabled": true
+	},
+
+	// Cloudflare D1 (used by src/api/app.ts via c.env.DB)
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "makieye-db",
+			"database_id": "e0e5cc8d-6391-4761-9cc2-e5e3152a6a28"
+		}
+	],
+
+	// Workers AI (used for Plus mode via env.AI in worker/index.ts)
+	"ai": {
+		"binding": "AI"
 	}
 	/**
 	 * Smart Placement
