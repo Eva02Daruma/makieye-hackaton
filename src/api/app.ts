@@ -17,12 +17,28 @@ if (!g.__MAKIEYE_DB) {
 
 const app = new Hono();
 
-app.get('/api/health', (c) => c.json({ ok: true, env: 'worker' }));
+app.get('/api/health', (c) => {
+  const env = c.env as any;
+  const d1 = {
+    DB: Boolean(env?.DB),
+    db: Boolean(env?.db),
+    MAKIEYEDB: Boolean(env?.MAKIEYEDB),
+  };
+  const hasAI = Boolean(env?.AI);
+  const model = String(env?.LLM_MODEL || '').trim();
+  const provider = model.startsWith('openai/') ? 'openai' : model.startsWith('groq/') ? 'groq' : (model || 'groq');
+  const secrets = {
+    GROQ_API_KEY: Boolean(env?.GROQ_API_KEY),
+    OPENAI_API_KEY: Boolean(env?.OPENAI_API_KEY),
+    ELEVENLABS_API_KEY: Boolean(env?.ELEVENLABS_API_KEY),
+  };
+  return c.json({ ok: true, env: 'worker', bindings: { d1, AI: hasAI }, provider, secrets });
+});
 
 // Profiles
 app.get('/api/profile/:id', async (c) => {
   const id = c.req.param('id');
-  const db = (c.env as any)?.DB;
+  const db = (c.env as any)?.DB || (c.env as any)?.db || (c.env as any)?.MAKIEYEDB;
   if (db) {
     const row = await db
       .prepare('SELECT user_id AS id, shape, skinTone, undertone, eyeShape, notes, updatedAt FROM user_face_profile WHERE user_id = ?')
@@ -41,7 +57,7 @@ app.post('/api/profile', async (c) => {
   const parsed = FaceProfileSchema.safeParse(body);
   if (!parsed.success) return c.json({ error: 'invalid_body', issues: parsed.error.flatten() }, 400);
   const id = parsed.data.id || crypto.randomUUID();
-  const db = (c.env as any)?.DB;
+  const db = (c.env as any)?.DB || (c.env as any)?.db || (c.env as any)?.MAKIEYEDB;
   if (db) {
     await db.prepare('INSERT OR IGNORE INTO users (id) VALUES (?)').bind(id).run();
     await db
