@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { z } from 'zod/v3';
 import { FaceProfileSchema, type FaceProfile } from './types';
 import { analyzeFaceShape } from '../components/makeupComps/faceAnalysis';
@@ -33,6 +34,41 @@ app.get('/api/health', (c) => {
     ELEVENLABS_API_KEY: Boolean(env?.ELEVENLABS_API_KEY),
   };
   return c.json({ ok: true, env: 'worker', bindings: { d1, AI: hasAI }, provider, secrets });
+});
+
+app.get('/api/session', (c) => {
+  const id = getCookie(c, 'makieye_session') || null;
+  return c.json({ userId: id });
+});
+
+app.post('/api/session/login', async (c) => {
+  const b = (await c.req.json().catch(() => ({}))) as any;
+  let id = (b?.userId as string) || '';
+  if (!id) id = crypto.randomUUID();
+  const email = (b?.email as string) || null;
+  const username = (b?.username as string) || null;
+  const db = (c.env as any)?.DB || (c.env as any)?.db || (c.env as any)?.MAKIEYEDB;
+  try {
+    if (db) {
+      await db.prepare('INSERT OR IGNORE INTO users (id, email, username) VALUES (?,?,?)').bind(id, email, username).run();
+      await db.prepare('INSERT OR IGNORE INTO user_face_profile (user_id) VALUES (?)').bind(id).run();
+    } else {
+      const now = new Date().toISOString();
+      const obj: FaceProfile = { id, updatedAt: now } as any;
+      g.__MAKIEYE_DB!.profiles.set(id, obj);
+    }
+  } catch {
+    const now = new Date().toISOString();
+    const obj: FaceProfile = { id, updatedAt: now } as any;
+    g.__MAKIEYE_DB!.profiles.set(id, obj);
+  }
+  setCookie(c, 'makieye_session', id, { httpOnly: true, path: '/', sameSite: 'Lax', secure: true, maxAge: 60 * 60 * 24 * 30 });
+  return c.json({ userId: id });
+});
+
+app.post('/api/session/logout', (c) => {
+  deleteCookie(c, 'makieye_session', { path: '/' });
+  return c.json({ ok: true });
 });
 
 // Profiles
@@ -89,7 +125,7 @@ app.put('/api/profile/:id', async (c) => {
   const id = c.req.param('id');
   const unsafe = (await c.req.json().catch(() => ({}))) as unknown;
   const incoming = (typeof unsafe === 'object' && unsafe !== null ? unsafe : {}) as Record<string, unknown>;
-  const db = (c.env as any)?.DB;
+  const db = (c.env as any)?.DB || (c.env as any)?.db || (c.env as any)?.MAKIEYEDB;
   if (db) {
     const existing = await db
       .prepare('SELECT user_id AS id, shape, skinTone, undertone, eyeShape, notes, updatedAt FROM user_face_profile WHERE user_id = ?')
@@ -133,7 +169,7 @@ app.post('/api/steps', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as unknown;
   const parsed = StepsSchema.safeParse(body);
   if (!parsed.success) return c.json({ error: 'invalid_body', issues: parsed.error.flatten() }, 400);
-  const db = (c.env as any)?.DB;
+  const db = (c.env as any)?.DB || (c.env as any)?.db || (c.env as any)?.MAKIEYEDB;
   if (db) {
     const sid = parsed.data.sessionId;
     await db.prepare('INSERT OR IGNORE INTO session (id) VALUES (?)').bind(sid).run();
@@ -151,7 +187,7 @@ app.post('/api/steps', async (c) => {
 
 app.get('/api/steps/:sessionId', async (c) => {
   const sid = c.req.param('sessionId');
-  const db = (c.env as any)?.DB;
+  const db = (c.env as any)?.DB || (c.env as any)?.db || (c.env as any)?.MAKIEYEDB;
   if (db) {
     const rows = await db
       .prepare('SELECT created_at AS ts, step, detail FROM session_step WHERE session_id = ? ORDER BY created_at DESC LIMIT 50')

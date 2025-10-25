@@ -4,7 +4,7 @@ import * as cam from "@mediapipe/camera_utils";
 import { FaceMesh } from "@mediapipe/face_mesh";
 import { getFaceEllipse, getCheekEllipses, analyzeFaceShape } from "./makeupComps/faceAnalysis";
 import { drawBlush } from "./makeupComps/faceBlush";
-import { estimateSkinTone, recommendBlushColor } from "./makeupComps/toneAnalysis";
+import { estimateSkinTone, recommendBlushColor, classifySkinGroup, classifyUndertone } from "./makeupComps/toneAnalysis";
 // import { useAgent } from "agents/react";
 import { emitLandmarks } from "../events/landmarks";
 import { emitLog } from "../events/logs";
@@ -194,6 +194,16 @@ const FaceDetector = () => {
                     cheeks: cheeks.map((e: { cx: number; cy: number; rx: number; ry: number }) => ({ cx: e.cx, cy: e.cy, rx: e.rx, ry: e.ry })),
                     animation: { pulse: true, glow: true, hue: 190 },
                 });
+                try {
+                    const ctx2 = canvasRef.current?.getContext("2d");
+                    if (ctx2) {
+                        const tone = estimateSkinTone(ctx2, cheeks as any);
+                        const group = classifySkinGroup(tone.l);
+                        const under = classifyUndertone(tone.h, tone.s);
+                        setFaceAnalysis({ skinTone: tone, skinGroup: group, undertone: under });
+                        emitLog({ type: "skin_tone", text: `Skin ${group} / ${under}`, meta: { h: tone.h, s: tone.s, l: tone.l, conf: tone.confidence } });
+                    }
+                } catch {}
                 emitLog({ type: "capture_saved", text: "Captura guardada", meta: { shape, width: w, height: h, landmarks: pts.length } });
             } catch {}
         }

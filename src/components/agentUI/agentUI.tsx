@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import gsap from "gsap";
-import { Sparkle, Paperclip, PaperPlaneRight } from "@phosphor-icons/react";
+import { PaperPlaneRight } from "@phosphor-icons/react";
 import { getFaceAnalysis } from "../makeupComps/faceAnalysisState";
 import { setFaceAnalysis } from "../makeupComps/faceAnalysisState";
 import { emitLog } from "../../events/logs";
+import { emitOpenLogin } from "../../events/ui";
 
 export default function AgentChatUI() {
   const [input, setInput] = useState("");
@@ -15,6 +16,47 @@ export default function AgentChatUI() {
   const listRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  const BASE_HIGHLIGHT_WORDS = [
+    "contorno","iluminador","rubor","base","corrector","bronzer","sombras","delineado","cejas","primer","fijador","polvos","highlighter","colorete"
+  ];
+  const PHASE_WORDS: Record<string, string[]> = {
+    face_analysis: ["contorno","iluminador","pómulos"],
+    skin_analysis: ["base","corrector","subtono","frío","cálido","neutral","oliva"],
+    eyes_analysis: ["delineado","sombras","cejas"],
+    blush: ["rubor","pómulos"],
+    final: []
+  };
+  const MAX_HIGHLIGHTS = 4;
+  const stripActionBlocks = (text: string) => text.replace(/<makieye_action>[\s\S]*?<\/makieye_action>/g, "").trim();
+  const highlightAssistant = (text: string) => {
+    if (!text) return text as unknown as any;
+    const phase = (getFaceAnalysis()?.phase as string) || "";
+    const words = Array.from(new Set([...(PHASE_WORDS[phase] || []), ...BASE_HIGHLIGHT_WORDS]));
+    const lowerSet = new Set(words.map((w) => w.toLowerCase()));
+    const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`\\b(${words.map(esc).join("|")})\\b`, "gi");
+    const parts = text.split(re);
+    const used = new Set<string>();
+    let usedCount = 0;
+    return parts.map((p, i) => {
+      if (!p) return null;
+      const key = p.toLowerCase();
+      if (lowerSet.has(key) && (!used.has(key)) && usedCount < MAX_HIGHLIGHTS) {
+        used.add(key);
+        usedCount += 1;
+        return (
+          <span
+            key={`kw-${i}`}
+            className="mx-[1px] rounded-[6px] border border-white/10 bg-white/5 px-1 py-0.5 text-white/95"
+          >
+            {p}
+          </span>
+        );
+      }
+      return p;
+    });
+  };
 
   useEffect(() => {
     const el = listRef.current;
@@ -57,8 +99,7 @@ export default function AgentChatUI() {
           userId,
           faceAnalysis: fa,
         },
-        modelMode,
-        modelId: modelMode === "plus" ? "meta-llama/llama-4-scout-17b-16e-instruct" : undefined
+        modelMode
       };
       const ac = new AbortController();
       abortRef.current = ac;
@@ -92,6 +133,8 @@ export default function AgentChatUI() {
           } else if (action?.type === "toggle_guides" && typeof action.enabled === "boolean") {
             setFaceAnalysis({ showGuides: action.enabled });
             emitLog({ type: action.enabled ? "guides_on" : "guides_off", text: action.enabled ? "Guias visibles" : "Guias ocultas", meta: action });
+          } else if (action?.type === "request_login") {
+            emitOpenLogin();
           }
         }
       } catch {}
@@ -175,10 +218,12 @@ export default function AgentChatUI() {
           const textParts = (m.parts || [])
             .filter((p: any) => p.type === "text")
             .map((p: any) => (p && typeof p === "object" && "text" in p ? (p.text as string) ?? "" : ""));
+          const raw = textParts.length > 0 ? textParts.join("\n\n") : "";
+          const visible = isUser ? raw : stripActionBlocks(raw);
           return (
             <div key={m.id} data-message-id={m.id} className={`mb-2 flex ${isUser ? "justify-end" : "justify-start"}`}>
               <div className={`max-w-[85%] md:max-w-[80%] whitespace-pre-wrap rounded-lg border px-3 py-2 ${isUser ? "bg-blue-600/15 border-blue-400/40 text-blue-100" : "bg-neutral-900/70 border-neutral-600 text-neutral-200"}`}>
-                {textParts.length > 0 ? textParts.join("\n\n") : ""}
+                {isUser ? visible : highlightAssistant(visible)}
               </div>
             </div>
           );
@@ -203,17 +248,7 @@ export default function AgentChatUI() {
               className="placeholder:text-neutral-400 text-neutral-200 flex w-full rounded-md border border-neutral-600 bg-neutral-900/80 px-3 py-2 text-base md:text-sm transition-colors outline-none focus:ring-2 focus:ring-neutral-600 resize-none max-h-52 overflow-y-auto"
             />
 
-            <div className="p-2 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                {/* sparkles */}
-                <button type="button" className="inline-flex items-center justify-center h-9 w-9 rounded-full border border-neutral-500 text-neutral-100 bg-neutral-800 hover:bg-neutral-700 shadow-sm" aria-label="Sugerencias">
-                  <Sparkle size={18} weight="bold" color="currentColor" />
-                </button>
-                {/* paperclip */}
-                <button type="button" className="inline-flex items-center justify-center h-9 w-9 rounded-full border border-neutral-500 text-neutral-100 bg-neutral-800 hover:bg-neutral-700 shadow-sm" aria-label="Adjuntar">
-                  <Paperclip size={18} weight="bold" color="currentColor" />
-                </button>
-              </div>
+            <div className="p-2 flex items-center justify-end">
               {/* Model toggle */}
               <div className="inline-flex items-center rounded-md overflow-hidden border border-neutral-600">
                 <button type="button" onClick={() => setModelMode("basic")} className={`px-2 py-1 text-[11px] ${modelMode === "basic" ? "bg-neutral-700 text-white" : "bg-neutral-900 text-neutral-300"}`}>No Plus</button>

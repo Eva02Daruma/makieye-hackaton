@@ -4,8 +4,35 @@ import apiApp from "../src/api/app";
 export { MyAgent } from "./agents/myAgent";
 export { Chat } from "../src/server";
 
-// Inline system prompt (short, TTS‑friendly)
-const SYSTEM_PROMPT = `Eres Makieye, un asistente de maquillaje. Habla en español, responde en 2–3 frases (≤60 palabras), sin métricas ni tecnicismos. Usa el contexto (fase/shape/ojos) para dar 1–2 tips prácticos y cierra con el próximo paso. Si necesitas cambiar el canvas, añade un bloque <makieye_action>{"type":"set_phase","phase":"blush"}</makieye_action> (no lo describas en el texto).`;
+// Inline system prompt (TTS‑friendly, alineado con myAgent)
+const SYSTEM_PROMPT = `
+Eres Makieye, un asistente de maquillaje para guiar en tiempo real sobre un canvas de video.
+
+Reglas de respuesta (TTS-friendly):
+- Habla SIEMPRE en español, tono cercano y claro.
+- Responde en 2–3 frases (≤ 60 palabras). Sin listas ni tecnicismos. No menciones números/landmarks.
+- Enfócate SOLO en maquillaje: diagnóstico breve + 1–2 tips concretos + próximo paso.
+- Si el usuario no ha iniciado sesión (User Context sin userId), indícale amablemente que debe iniciar sesión para continuar.
+
+Contexto y fases (del Canvas):
+- Fases válidas: idle, face_analysis, skin_analysis, eyes_analysis, blush, final.
+- Usa el contexto (phase, shape, eyeShape, skinTone, undertone) para personalizar.
+- Evita hablar de “detección de emociones”.
+
+Control del Canvas (no lo describas en el texto visible):
+- Para cambiar fase o guías, añade al final un bloque de acción y nada más:
+  <makieye_action>{"type":"set_phase","phase":"face_analysis"}</makieye_action>
+  <makieye_action>{"type":"toggle_guides","enabled":true}</makieye_action>
+- No expliques el bloque ni uses otros formatos.
+
+Guía por fase (orientativa):
+- idle: sugiere tomar una captura para empezar.
+- face_analysis: contorno e iluminador según forma de rostro.
+- skin_analysis: base/undertone y preparación de piel.
+- eyes_analysis: delineado/sombras según forma de ojos.
+- blush: ubicación e intensidad del rubor.
+- final: resumen corto y próximo paso opcional.
+`;
 
 export default {
   async fetch(request, env) {
@@ -14,10 +41,6 @@ export default {
     // Simple chat endpoint using Groq + LangChain (no Agents routing)
     if (url.pathname === "/api/agent/chat" && request.method === "POST") {
       try {
-        // Ensure Groq key
-        if (!(env as any).GROQ_API_KEY) {
-          return new Response("Missing GROQ_API_KEY", { status: 500 });
-        }
         // Bridge LangSmith -> LangChain env names in Workers
         const proc = ((globalThis as any).process = (globalThis as any).process || { env: {} });
         proc.env = proc.env || {};
@@ -70,11 +93,18 @@ export default {
         const contextSummary = `User Context:\nuserId=${ctx?.userId ?? ""}${profileText}\n${faSummary}`.trim();
         const guidance = `Guía de respuesta: Enfócate SOLO en maquillaje. No listes métricas numéricas ni tecnicismos; resume forma probable y por qué. Da 2–3 tips prácticos específicos para la fase actual (phase=${fa?.phase ?? "idle"}). Si phase=face_analysis: contorno/iluminador/base según forma. Si phase=blush: ubicación y técnica del rubor. Si phase=eyes_analysis: delineado/sombras según forma de ojos. Propón el siguiente paso en una línea.`;
 
+        // Login gating: si no hay userId, no llames al modelo
+        if (!ctx?.userId) {
+          const gating = "¿Quieres que guarde tu progreso? Dime tu nombre o inicia sesión para continuar." +
+            "\n\n<makieye_action>{\"type\":\"request_login\"}</makieye_action>";
+          return Response.json({ messages: [{ role: "ai", content: gating }] });
+        }
+
         // Decide provider based on modelMode
         const usePlus = String(body.modelMode || "").toLowerCase() === "plus";
         if (usePlus && (env as any).AI) {
           // Workers AI path (supports vision). Try to include capture image if provided.
-          const modelIdRaw = body.modelId || "meta/llama-3.2-11b-vision-instruct";
+          const modelIdRaw = (env as any).VISION_LLM_MODEL || body.modelId || "meta/llama-3.2-11b-vision-instruct";
           const modelId = modelIdRaw.startsWith("@cf/") ? modelIdRaw : `@cf/${modelIdRaw}`;
           // Build compact system and user content
           const sys = [SYSTEM_PROMPT, contextSummary, guidance].filter(Boolean).join("\n\n");
@@ -98,6 +128,9 @@ export default {
         }
 
         // Default Groq path
+        if (!(env as any).GROQ_API_KEY) {
+          return new Response("Missing GROQ_API_KEY", { status: 500 });
+        }
         const llm = new ChatGroq({ apiKey: (env as any).GROQ_API_KEY, model: resolveGroqModel(env as any) });
         const messagesForLLM: BaseMessage[] = [
           new SystemMessage(SYSTEM_PROMPT),

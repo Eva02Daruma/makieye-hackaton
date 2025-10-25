@@ -2,6 +2,7 @@
 import { useSyncExternalStore } from "react";
 import { emitLog } from "../../events/logs";
 import type { FaceShape, FaceMetrics } from "./faceAnalysis";
+import type { SkinTone, SkinGroup, Undertone } from "./toneAnalysis";
 
 /**
  * Vision general (solo comentarios para no perder la idea):
@@ -38,6 +39,10 @@ export type FaceAnalysisSnapshot = {
   eyeShape?: string[];
   /** dataURL de la captura usada para el analisis (opcional, solo MVP). */
   image?: string;
+  /** Grupo de tono de piel y undertone estimados. */
+  skinTone?: SkinTone;
+  skinGroup?: SkinGroup;
+  undertone?: Undertone;
   /** Fase actual del flujo: 'face_analysis' activa guias; 'blush' muestra mejillas. */
   phase?: "idle" | "face_analysis" | "skin_analysis" | "eyes_analysis" | "blush" | "final";
   /** Mostrar/ocultar overlays guiados (toggle rapido para UX). */

@@ -1,5 +1,6 @@
 export const uiEvent = {
   toggleLandmarks: "makieye:ui:toggle_landmarks" as const,
+  openLogin: "makieye:ui:open_login" as const,
 };
 
 export type ToggleLandmarksPayload = { enabled: boolean };
@@ -27,4 +28,16 @@ export function subscribeToggleLandmarks(
       uiEvent.toggleLandmarks,
       listener as EventListener
     );
+}
+
+export function emitOpenLogin() {
+  try {
+    window.dispatchEvent(new CustomEvent(uiEvent.openLogin));
+  } catch {}
+}
+
+export function subscribeOpenLogin(handler: () => void) {
+  const listener = () => handler();
+  window.addEventListener(uiEvent.openLogin, listener as EventListener);
+  return () => window.removeEventListener(uiEvent.openLogin, listener as EventListener);
 }

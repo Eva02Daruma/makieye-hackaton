@@ -49,6 +49,7 @@
 	// Non-secret variables used by the Worker
 	"vars": {
 		"LLM_MODEL": "groq/llama-3.1-8b-instant",
+		"VISION_LLM_MODEL": "meta-llama/llama-4-scout-17b-16e-instruct",
 		"GROQ_API_KEY": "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"
 	}
 	/**

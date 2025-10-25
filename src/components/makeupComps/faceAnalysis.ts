@@ -204,3 +204,121 @@ export function analyzeFaceShape(
   return { shape, metrics };
 }
 
+
+export function rankShapesByMetrics(m: FaceMetrics): Array<{ shape: FaceShape; score: number; reasons: string[] }> {
+  const reasonsMap: Record<FaceShape, string[]> = {
+    oval: [
+      "Más largo que ancho",
+      "Zona media ligeramente más ancha",
+      "Mandíbula suave",
+    ],
+    round: [
+      "Largo y ancho similares",
+      "Anchuras superiores y medias parecidas",
+      "Mandíbula suave",
+    ],
+    square: [
+      "Largo y ancho similares",
+      "Anchuras superiores y medias parecidas",
+      "Mandíbula marcada",
+    ],
+    heart: [
+      "Frente más ancha que la mandíbula",
+      "Mejillas presentes",
+      "Barbilla más fina",
+    ],
+    diamond: [
+      "Pómulos más anchos que frente y barbilla",
+      "Zona media más ancha",
+      "Frente y barbilla estrechas",
+    ],
+    rectangular: [
+      "Rostro alargado",
+      "Anchura similar de frente, mejillas y mandíbula",
+      "Estructura lineal",
+    ],
+    triangle: [
+      "Mandíbula más ancha que la frente",
+      "Zona media similar o algo más estrecha",
+      "Frente más estrecha",
+    ],
+  };
+
+  const scores: Array<{ shape: FaceShape; score: number; reasons: string[] }> = [];
+
+  const push = (shape: FaceShape, score: number) => {
+    scores.push({ shape, score, reasons: reasonsMap[shape] });
+  };
+
+  const { lengthToWidth: ltow, topToBottom: t2b, midToTop: m2t, midToBottom: m2b } = m;
+  const jawSharp = ((m.jawAngleLeft ?? 180) < 125) && ((m.jawAngleRight ?? 180) < 125);
+
+  const sim = (a: number, b: number) => 1 - Math.min(1, Math.abs(a - b) / Math.max(1, b));
+  const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
+
+  // Oval
+  {
+    let s = 0;
+    s += clamp01((ltow - 1.2) / 0.6); // más largo que ancho
+    s += clamp01(((m2t + m2b) / 2 - 1.0) / 0.3); // zona media algo más ancha
+    s += jawSharp ? 0.0 : 0.4; // mandíbula suave
+    push("oval", clamp01(s / 3));
+  }
+
+  // Round
+  {
+    let s = 0;
+    s += clamp01(1 - Math.abs(ltow - 1.0) / 0.3);
+    s += clamp01(1 - Math.abs(m2t - 1.0) / 0.2);
+    s += jawSharp ? 0.0 : 0.4;
+    push("round", clamp01(s / 3));
+  }
+
+  // Square
+  {
+    let s = 0;
+    s += clamp01(1 - Math.abs(ltow - 1.0) / 0.3);
+    s += clamp01(1 - Math.abs(m2t - 1.0) / 0.2);
+    s += jawSharp ? 0.4 : 0.0;
+    push("square", clamp01(s / 3));
+  }
+
+  // Heart
+  {
+    let s = 0;
+    s += clamp01((t2b - 1.0) / 0.5); // frente más ancha que mandíbula
+    s += clamp01((m2t - 0.9) / 0.4);
+    s += jawSharp ? 0.2 : 0.3;
+    push("heart", clamp01(s / 3));
+  }
+
+  // Diamond
+  {
+    let s = 0;
+    s += clamp01((m2t - 1.0) / 0.3);
+    s += clamp01((m2b - 1.0) / 0.3);
+    s += clamp01(1 - Math.abs(ltow - 1.2) / 0.6);
+    push("diamond", clamp01(s / 3));
+  }
+
+  // Rectangular
+  {
+    let s = 0;
+    s += clamp01((ltow - 1.3) / 0.6);
+    s += clamp01(1 - Math.abs(m2t - 1.0) / 0.2);
+    s += clamp01(1 - Math.abs(m2b - 1.0) / 0.2);
+    push("rectangular", clamp01(s / 3));
+  }
+
+  // Triangle
+  {
+    let s = 0;
+    s += clamp01(((1 / Math.max(1e-6, t2b)) - 1.0) / 0.5);
+    s += clamp01(1 - Math.abs(m2b - 1.0) / 0.3);
+    s += jawSharp ? 0.3 : 0.2;
+    push("triangle", clamp01(s / 3));
+  }
+
+  scores.sort((a, b) => b.score - a.score);
+  return scores;
+}

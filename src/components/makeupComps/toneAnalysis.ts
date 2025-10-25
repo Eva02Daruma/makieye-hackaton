@@ -10,6 +10,49 @@ export type SkinTone = {
   confidence: number; // 0-1
 };
 
+export type SkinGroup = 'fair' | 'light' | 'medium' | 'tan' | 'deep';
+export type Undertone = 'cool' | 'neutral' | 'warm' | 'olive';
+
+export function classifySkinGroup(l: number): SkinGroup {
+  if (l >= 85) return 'fair';
+  if (l >= 70) return 'light';
+  if (l >= 55) return 'medium';
+  if (l >= 40) return 'tan';
+  return 'deep';
+}
+
+export function classifyUndertone(h: number, s: number): Undertone {
+  const hh = ((h % 360) + 360) % 360;
+  if (hh >= 80 && hh <= 160) return 'olive';
+  if (hh >= 160 && hh <= 260) return 'cool';
+  if (hh >= 20 && hh <= 80) return 'warm';
+  if (s < 10) return 'neutral';
+  return 'neutral';
+}
+
+export function buildBestMatch(group: SkinGroup, undertone: Undertone): string {
+  const groupTitle = group.charAt(0).toUpperCase() + group.slice(1);
+  const extra = undertone === 'cool' ? ', pink' : undertone === 'warm' ? ', golden' : undertone === 'olive' ? ', olive' : '';
+  return `${groupTitle} with a ${undertone}${extra} undertone`;
+}
+
+export function shadeFromHsl(base: SkinTone, offsetL: number, undertone?: Undertone): { h: number; s: number; l: number } {
+  let h = base.h;
+  let s = base.s;
+  let l = Math.max(5, Math.min(95, base.l + offsetL));
+  if (undertone) {
+    if (undertone === 'cool') h = (base.h + 10) % 360;
+    else if (undertone === 'warm') h = (base.h + 40) % 360;
+    else if (undertone === 'olive') h = (base.h + 90) % 360;
+    else h = base.h;
+  }
+  return { h, s, l };
+}
+
+export function hslCss(h: number, s: number, l: number): string {
+  return `hsl(${Math.round(h)} ${Math.round(s)}% ${Math.round(l)}%)`;
+}
+
 /**
  * Estima el tono de piel muestreando píxeles en las regiones de mejillas.
  * Usa clipping elíptico para evitar ojos/boca.

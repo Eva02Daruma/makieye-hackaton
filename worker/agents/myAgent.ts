@@ -123,9 +123,18 @@ export class MyAgent extends Agent<Env, State> {
         const ctx = (body as any).context || {};
         const profile = await this.obtainUserData(request, ctx?.userId);
         const contextSummary = this.buildContextSummary(ctx, profile);
+        const guidance = `Guía de respuesta: Enfócate SOLO en maquillaje. No listes métricas numéricas ni tecnicismos; resume forma probable y por qué. Da 2–3 tips prácticos específicos para la fase actual (phase=${ctx?.faceAnalysis?.phase ?? "idle"}). Si face_analysis: contorno/iluminador/base según forma. Si blush: ubicación/técnica de rubor. Si eyes_analysis: delineado/sombras según forma de ojos. Propón el siguiente paso en una línea.`;
+
+        // Login gating: si no hay userId, no llames al modelo
+        if (!ctx?.userId) {
+          const gating = "Para continuar, inicia sesión. Así podré guardar tus rasgos y guiarte paso a paso. Cuando inicies sesión, seguimos con el análisis.";
+          return Response.json({ messages: [{ role: "ai", content: gating }] });
+        }
 
         const graph = buildGraph(this.env as unknown as Env);
-        const withContext = contextSummary ? [new SystemMessage(contextSummary), ...lcMessages] : lcMessages;
+        const withContext = contextSummary
+          ? [new SystemMessage(contextSummary), new SystemMessage(guidance), ...lcMessages]
+          : [new SystemMessage(guidance), ...lcMessages];
         const result = await graph.invoke({ messages: withContext } as any);
         const msgs = (result as any)?.messages ?? [];
         const last = Array.isArray(msgs) ? msgs[msgs.length - 1] : null;
