@@ -44,6 +44,12 @@
 	// Workers AI (used for Plus mode via env.AI in worker/index.ts)
 	"ai": {
 		"binding": "AI"
+	},
+
+	// Non-secret variables used by the Worker
+	"vars": {
+		"LLM_MODEL": "groq/llama-3.1-8b-instant",
+		"GROQ_API_KEY": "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"
 	}
 	/**
 	 * Smart Placement
