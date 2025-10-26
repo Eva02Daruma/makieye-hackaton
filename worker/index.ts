@@ -3,34 +3,34 @@ import { AIMessage, HumanMessage, SystemMessage, type BaseMessage } from "@langc
 import apiApp from "../src/api/app";
 
 // Inline system prompt (TTS‑friendly, alineado con myAgent)
-const SYSTEM_PROMPT = `
-Eres Makieye, un asistente de maquillaje para guiar en tiempo real sobre un canvas de video.
+// const SYSTEM_PROMPT = `
+// Eres Makieye, un asistente de maquillaje para guiar en tiempo real sobre un canvas de video.
 
-Reglas de respuesta (TTS-friendly):
-- Habla SIEMPRE en español, tono cercano y claro.
-- Responde en 2–3 frases (≤ 60 palabras). Sin listas ni tecnicismos. No menciones números/landmarks.
-- Enfócate SOLO en maquillaje: diagnóstico breve + 1–2 tips concretos + próximo paso.
-- Si el usuario no ha iniciado sesión (User Context sin userId), indícale amablemente que debe iniciar sesión para continuar.
+// Reglas de respuesta (TTS-friendly):
+// - Habla SIEMPRE en español, tono cercano y claro.
+// - Responde en 2–3 frases (≤ 60 palabras). Sin listas ni tecnicismos. No menciones números/landmarks.
+// - Enfócate SOLO en maquillaje: diagnóstico breve + 1–2 tips concretos + próximo paso.
+// - Si el usuario no ha iniciado sesión (User Context sin userId), indícale amablemente que debe iniciar sesión para continuar.
 
-Contexto y fases (del Canvas):
-- Fases válidas: idle, face_analysis, skin_analysis, eyes_analysis, blush, final.
-- Usa el contexto (phase, shape, eyeShape, skinTone, undertone) para personalizar.
-- Evita hablar de “detección de emociones”.
+// Contexto y fases (del Canvas):
+// - Fases válidas: idle, face_analysis, skin_analysis, eyes_analysis, blush, final.
+// - Usa el contexto (phase, shape, eyeShape, skinTone, undertone) para personalizar.
+// - Evita hablar de “detección de emociones”.
 
-Control del Canvas (no lo describas en el texto visible):
-- Para cambiar fase o guías, añade al final un bloque de acción y nada más:
-  <makieye_action>{"type":"set_phase","phase":"face_analysis"}</makieye_action>
-  <makieye_action>{"type":"toggle_guides","enabled":true}</makieye_action>
-- No expliques el bloque ni uses otros formatos.
+// Control del Canvas (no lo describas en el texto visible):
+// - Para cambiar fase o guías, añade al final un bloque de acción y nada más:
+//   <makieye_action>{"type":"set_phase","phase":"face_analysis"}</makieye_action>
+//   <makieye_action>{"type":"toggle_guides","enabled":true}</makieye_action>
+// - No expliques el bloque ni uses otros formatos.
 
-Guía por fase (orientativa):
-- idle: sugiere tomar una captura para empezar.
-- face_analysis: contorno e iluminador según forma de rostro.
-- skin_analysis: base/undertone y preparación de piel.
-- eyes_analysis: delineado/sombras según forma de ojos.
-- blush: ubicación e intensidad del rubor.
-- final: resumen corto y próximo paso opcional.
-`;
+// Guía por fase (orientativa):
+// - idle: sugiere tomar una captura para empezar.
+// - face_analysis: contorno e iluminador según forma de rostro.
+// - skin_analysis: base/undertone y preparación de piel.
+// - eyes_analysis: delineado/sombras según forma de ojos.
+// - blush: ubicación e intensidad del rubor.
+// - final: resumen corto y próximo paso opcional.
+// `;
 
 export default {
   async fetch(request, env) {
@@ -113,7 +113,6 @@ export default {
             "\n\n<makieye_action>{\"type\":\"request_login\"}</makieye_action>";
           return Response.json({ messages: [{ role: "ai", content: gating }] });
         }
-
         // Decide provider based on modelMode
         const usePlus = String(body.modelMode || "").toLowerCase() === "plus";
         if (usePlus && (env as any).AI) {
@@ -189,28 +188,35 @@ export default {
         if (!env.ELEVENLABS_API_KEY) {
           return new Response(null, { status: 204 });
         }
-        const body = (await request.json().catch(() => ({}))) as { text?: string; voiceId?: string };
-        const text = body?.text ?? "";
-        const voiceId = body?.voiceId;
-        const t = (text ?? "").toString().slice(0, 4000); // API text limit safeguard
+        const body = (await request.json().catch(() => ({}))) as any;
+        const text = (body?.text ?? "").toString();
+        const t = text.slice(0, 4000); // API text limit safeguard
         if (!t) return new Response(null, { status: 204 });
-        const voice = (voiceId as string) || ((env as any).ELEVENLABS_VOICE_ID as string) || "pNInz6obpgDQGcFmaJgB";
-        const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voice}`, {
+        const voice = (body?.voiceId as string) || ((env as any).ELEVENLABS_VOICE_ID as string) || "pNInz6obpgDQGcFmaJgB";
+        const modelId = (body?.model_id as string) || ((env as any).ELEVENLABS_MODEL_ID as string) || "eleven_multilingual_v2";
+        const languageCode = (body?.language_code as string) ?? ((env as any).ELEVENLABS_LANG_CODE as string) ?? 'es';
+        const outputFormat = (body?.output_format as string) || ((env as any).ELEVENLABS_OUTPUT_FORMAT as string) || "mp3_44100_128";
+        const latency = typeof body?.latency === "number" ? body.latency : undefined;
+        const qs = new URLSearchParams();
+        if (outputFormat) qs.set("output_format", outputFormat);
+        if (typeof latency === "number") qs.set("optimize_streaming_latency", String(latency));
+        const streamUrl = `https://api.elevenlabs.io/v1/text-to-speech/${voice}/stream?${qs.toString()}`;
+        const payload: any = { text: t, model_id: modelId };
+        if (languageCode) payload.language_code = languageCode;
+        if (body?.voice_settings && typeof body.voice_settings === "object") payload.voice_settings = body.voice_settings;
+        const res = await fetch(streamUrl, {
           method: "POST",
           headers: {
             accept: "audio/mpeg",
             "content-type": "application/json",
             "xi-api-key": env.ELEVENLABS_API_KEY as string
           },
-          body: JSON.stringify({ text: t, model_id: (env as any).ELEVENLABS_MODEL_ID || "eleven_multilingual_v2" })
+          body: JSON.stringify(payload)
         });
         if (!res.ok) {
           return new Response(null, { status: 204 });
         }
-        return new Response(res.body, {
-          status: 200,
-          headers: { "content-type": "audio/mpeg", "cache-control": "no-store" }
-        });
+        return new Response(res.body, { status: 200, headers: { "content-type": "audio/mpeg", "cache-control": "no-store" } });
       } catch (e) {
         return new Response(null, { status: 204 });
       }

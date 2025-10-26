@@ -21,6 +21,32 @@ def call_blush() -> str:
     """Alias rápido para ir a la fase de rubor (blush)."""
     return set_phase.run("blush")
 
+@tool
+def request_login() -> str:
+    """Solicita apertura del diálogo de inicio de sesión en la UI."""
+    return "<makieye_action>{\"type\":\"request_login\"}</makieye_action>"
+
+
+def make_next_phase_tool(context: dict):
+    """Crea una herramienta que avanza a la siguiente fase según el estado actual del canvas en el contexto."""
+
+    def _compute_next_phase(ctx: dict) -> str:
+        order = ["idle", "face_analysis", "skin_analysis", "eyes_analysis", "blush", "final"]
+        fa = (ctx or {}).get("faceAnalysis") or {}
+        curr = str(fa.get("phase") or "idle")
+        if curr in order:
+            i = order.index(curr)
+            return order[i + 1] if i + 1 < len(order) else "final"
+        return "face_analysis"
+
+    @tool
+    def next_phase() -> str:
+        """Avanza la UI del canvas a la siguiente fase lógica."""
+        nxt = _compute_next_phase(context or {})
+        return set_phase.run(nxt)  # reutiliza set_phase para devolver el bloque de acción
+
+    return next_phase
+
 
 def make_save_profile_tool(worker_base_url: str, token: str, user_id: Optional[str]):
     """Crea una herramienta para guardar el perfil facial en el Worker (D1)."""
@@ -84,8 +110,28 @@ def build_tools(context: dict) -> List:
     worker_base = os.getenv("WORKER_BASE_URL", "")
     shared = os.getenv("AGENT_SHARED_SECRET", "")
     user_id = (context or {}).get("userId") if isinstance(context, dict) else None
-    tools: List = [set_phase, toggle_guides, call_blush]
+    tools: List = [set_phase, toggle_guides, call_blush, request_login]
+    # next_phase depende del estado del canvas en el contexto recibido en esta invocación
+    tools.append(make_next_phase_tool(context or {}))
     if worker_base:
         tools.append(make_save_profile_tool(worker_base, shared, user_id))
         tools.append(make_get_profile_tool(worker_base, shared, user_id))
+        # log_step tool
+        @tool
+        def log_step(step: str, detail: Optional[str] = None) -> str:
+            """Registra un paso en el backend para el Log Component. Usa el user_id como sessionId si existe."""
+            try:
+                sid = (user_id or "anonymous")
+                url = worker_base.rstrip("/") + "/api/steps"
+                headers = {"content-type": "application/json"}
+                if shared:
+                    headers["x-agent-token"] = shared
+                payload = {"sessionId": sid, "step": step, "detail": detail}
+                r = httpx.post(url, json=payload, headers=headers, timeout=10.0)
+                if r.status_code // 100 == 2:
+                    return "Paso registrado"
+                return f"No pude registrar el paso (HTTP {r.status_code})."
+            except Exception:
+                return "No pude conectar con el servidor para registrar el paso."
+        tools.append(log_step)
     return tools

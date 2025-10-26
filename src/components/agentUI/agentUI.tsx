@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import gsap from "gsap";
-import { Send, Volume2, VolumeX } from "lucide-react";
+import { Send, Volume2, VolumeOff } from "lucide-react";
 import { getFaceAnalysis } from "../makeupComps/faceAnalysisState";
 import { setFaceAnalysis } from "../makeupComps/faceAnalysisState";
 import { emitLog } from "../../events/logs";
@@ -357,14 +357,14 @@ export default function AgentChatUI({ userName = "", userId }: AgentChatUIProps)
               <button
                 type="button"
                 onClick={() => setAudioEnabled(!audioEnabled)}
-                className="inline-flex items-center justify-center h-8 w-8 rounded-md border border-neutral-600 bg-neutral-900/50 text-neutral-300 hover:bg-neutral-800/60 hover:border-neutral-500 transition-colors"
+                className="inline-flex shrink-0 items-center justify-center h-9 w-9 rounded-md border border-neutral-400/70 bg-neutral-800/70 text-neutral-100 hover:bg-neutral-700/70 hover:border-neutral-300 transition-colors"
                 aria-label={audioEnabled ? "Desactivar audio" : "Activar audio"}
                 title={audioEnabled ? "Desactivar audio" : "Activar audio"}
               >
                 {audioEnabled ? (
-                  <Volume2 className="w-[18px] h-[18px]" />
+                  <Volume2 className="w-[20px] h-[20px]" strokeWidth={2.25} />
                 ) : (
-                  <VolumeX className="w-[18px] h-[18px]" />
+                  <VolumeOff className="w-[20px] h-[20px]" strokeWidth={2.25} />
                 )}
               </button>
 
