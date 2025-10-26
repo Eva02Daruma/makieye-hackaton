@@ -13,7 +13,6 @@ Reglas de respuesta (TTS-friendly):
 - Habla SIEMPRE en español, tono cercano y claro.
 - Responde en 2–3 frases (≤ 60 palabras). Sin listas ni tecnicismos. No menciones números/landmarks.
 - Enfócate SOLO en maquillaje: diagnóstico breve + 1–2 tips concretos + próximo paso.
-- Si el usuario no ha iniciado sesión (User Context sin userId), indícale amablemente que debe iniciar sesión para continuar.
 
 Contexto y fases (del Canvas):
 - Fases válidas: idle, face_analysis, skin_analysis, eyes_analysis, blush, final.
@@ -34,6 +33,8 @@ Guía por fase (orientativa):
 - blush: ubicación e intensidad del rubor.
 - final: resumen corto y próximo paso opcional.
 `;
+
+const INITIAL_GREETING = "¡Hola! Soy Makieye y estoy lista para ayudarte a crear un look increíble. Toma una captura clara o cuéntame qué quieres lograr y te guío paso a paso.";
 
 
 
@@ -123,13 +124,16 @@ export class MyAgent extends Agent<Env, State> {
         const ctx = (body as any).context || {};
         const profile = await this.obtainUserData(request, ctx?.userId);
         const contextSummary = this.buildContextSummary(ctx, profile);
-        const guidance = `Guía de respuesta: Enfócate SOLO en maquillaje. No listes métricas numéricas ni tecnicismos; resume forma probable y por qué. Da 2–3 tips prácticos específicos para la fase actual (phase=${ctx?.faceAnalysis?.phase ?? "idle"}). Si face_analysis: contorno/iluminador/base según forma. Si blush: ubicación/técnica de rubor. Si eyes_analysis: delineado/sombras según forma de ojos. Propón el siguiente paso en una línea.`;
+        const fa = ctx?.faceAnalysis ?? {};
 
-        // Login gating: si no hay userId, no llames al modelo
-        if (!ctx?.userId) {
-          const gating = "Para continuar, inicia sesión. Así podré guardar tus rasgos y guiarte paso a paso. Cuando inicies sesión, seguimos con el análisis.";
-          return Response.json({ messages: [{ role: "ai", content: gating }] });
+        if (lcMessages.length === 0) {
+          const shapeNote = fa?.shape ? ` Ya tengo notas para un rostro ${fa.shape}.` : "";
+          const readyPrompt = fa?.image ? " La captura se ve genial; dime qué quieres trabajar." : " Toma una captura cuando estés lista y empezamos.";
+          const greeting = `${INITIAL_GREETING}${shapeNote}${readyPrompt}`;
+          return Response.json({ messages: [{ role: "ai", content: greeting }] });
         }
+
+        const guidance = `Guía de respuesta: Enfócate SOLO en maquillaje. No listes métricas numéricas ni tecnicismos; resume forma probable y por qué. Da 2–3 tips prácticos específicos para la fase actual (phase=${fa?.phase ?? "idle"}). Si face_analysis: contorno/iluminador/base según forma. Si blush: ubicación/técnica de rubor. Si eyes_analysis: delineado/sombras según forma de ojos. Propón el siguiente paso en una línea.`;
 
         const graph = buildGraph(this.env as unknown as Env);
         const withContext = contextSummary

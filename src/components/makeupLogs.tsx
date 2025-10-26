@@ -45,19 +45,34 @@ export default function MakeupLogs() {
             {last ? `${last.width}×${last.height}` : "-"}
           </div>
         </div>
+        <div className="bg-neutral-900/60 border border-neutral-800 rounded-md p-2">
+          <div className="text-[11px] text-neutral-400">Actualizado</div>
+          <div className="font-semibold">{ts}</div>
+        </div>
       </div>
       {/* Command-like history */}
       <div className="space-y-1 text-xs text-neutral-300">
         {history.length === 0 ? (
           <div className="text-neutral-500">No hay acciones aún</div>
         ) : (
-          history.map((it, idx) => (
-            <div key={`${it.ts}-${idx}`} className="flex items-center gap-2">
-              <span className="text-[10px] text-neutral-400 w-20 shrink-0">{new Date(it.ts).toLocaleTimeString()}</span>
-              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-neutral-800/70 border border-neutral-700 text-[10px] text-neutral-200 capitalize">{it.type.replaceAll('_',' ')}</span>
-              <span className="truncate">{it.text}</span>
-            </div>
-          ))
+          history.map((it, idx) => {
+            const isSystem = it.tone === "system";
+            return (
+              <div key={`${it.ts}-${idx}`} className="flex items-center gap-2">
+                <span className="text-[10px] text-neutral-400 w-20 shrink-0">{new Date(it.ts).toLocaleTimeString()}</span>
+                <span
+                  className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] capitalize ${
+                    isSystem
+                      ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-200"
+                      : "bg-neutral-800/70 border-neutral-700 text-neutral-200"
+                  }`}
+                >
+                  {it.type.replaceAll('_',' ')}
+                </span>
+                <span className={`truncate ${isSystem ? "text-emerald-100" : ""}`}>{it.text}</span>
+              </div>
+            );
+          })
         )}
       </div>
     </div>

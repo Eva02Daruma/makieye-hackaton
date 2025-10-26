@@ -8,23 +8,7 @@
 	"main": "worker/index.ts",
 	"compatibility_date": "2025-10-24",
 	"compatibility_flags": ["nodejs_compat"],
-	"durable_objects": {
-		"bindings": [
-			{ "name": "MyAgent", "class_name": "MyAgent" },
-			{ "name": "Chat", "class_name": "Chat" }
-
-		]
-	},
-	"migrations": [
-		{
-			"tag": "v1",
-			"new_sqlite_classes": ["MyAgent"]
-		},
-		{
-			"tag": "v2",
-			"new_sqlite_classes": ["Chat"]
-		}
-	],
+	// Durable Objects are not used; bindings removed to avoid deployment errors.
 	"assets": {
 		"not_found_handling": "single-page-application"
 	},

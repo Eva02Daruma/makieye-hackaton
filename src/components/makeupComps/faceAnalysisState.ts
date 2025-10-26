@@ -30,6 +30,8 @@ export type Guides = {
 
 export type FaceAnalysisSnapshot = {
   shape?: FaceShape;
+  shapePrimary?: { shape: FaceShape; score: number; reasons: string[] };
+  shapeAlternative?: { shape: FaceShape; score: number; reasons: string[] };
   metrics?: FaceMetrics;
   width?: number;
   height?: number;

@@ -14,19 +14,19 @@ export type SkinGroup = 'fair' | 'light' | 'medium' | 'tan' | 'deep';
 export type Undertone = 'cool' | 'neutral' | 'warm' | 'olive';
 
 export function classifySkinGroup(l: number): SkinGroup {
-  if (l >= 85) return 'fair';
-  if (l >= 70) return 'light';
-  if (l >= 55) return 'medium';
-  if (l >= 40) return 'tan';
+  if (l >= 78) return 'fair';
+  if (l >= 65) return 'light';
+  if (l >= 52) return 'medium';
+  if (l >= 42) return 'tan';
   return 'deep';
 }
 
 export function classifyUndertone(h: number, s: number): Undertone {
   const hh = ((h % 360) + 360) % 360;
-  if (hh >= 80 && hh <= 160) return 'olive';
-  if (hh >= 160 && hh <= 260) return 'cool';
-  if (hh >= 20 && hh <= 80) return 'warm';
-  if (s < 10) return 'neutral';
+  if (s <= 8) return 'neutral';
+  if (hh >= 75 && hh <= 150) return 'olive';
+  if (hh >= 150 && hh <= 255) return 'cool';
+  if (hh >= 20 && hh <= 75) return 'warm';
   return 'neutral';
 }
 
@@ -36,21 +36,29 @@ export function buildBestMatch(group: SkinGroup, undertone: Undertone): string {
   return `${groupTitle} with a ${undertone}${extra} undertone`;
 }
 
+const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+
 export function shadeFromHsl(base: SkinTone, offsetL: number, undertone?: Undertone): { h: number; s: number; l: number } {
-  let h = base.h;
-  let s = base.s;
-  let l = Math.max(5, Math.min(95, base.l + offsetL));
-  if (undertone) {
-    if (undertone === 'cool') h = (base.h + 10) % 360;
-    else if (undertone === 'warm') h = (base.h + 40) % 360;
-    else if (undertone === 'olive') h = (base.h + 90) % 360;
-    else h = base.h;
-  }
+  const normalizedHue = ((base.h % 360) + 360) % 360;
+
+  const toneAdjust: Record<Undertone, { hueOffset: number; satOffset: number; lightOffset: number }> = {
+    cool: { hueOffset: -12, satOffset: 6, lightOffset: 2 },
+    warm: { hueOffset: 18, satOffset: 10, lightOffset: -1 },
+    olive: { hueOffset: 35, satOffset: 4, lightOffset: 0 },
+    neutral: { hueOffset: 0, satOffset: 0, lightOffset: 0 }
+  };
+
+  const adj = undertone ? toneAdjust[undertone] ?? toneAdjust.neutral : toneAdjust.neutral;
+
+  const h = (normalizedHue + adj.hueOffset + 360) % 360;
+  const s = clamp(base.s + adj.satOffset, 20, 78);
+  const l = clamp(base.l + offsetL + adj.lightOffset, 18, 90);
+
   return { h, s, l };
 }
 
 export function hslCss(h: number, s: number, l: number): string {
-  return `hsl(${Math.round(h)} ${Math.round(s)}% ${Math.round(l)}%)`;
+  return `hsl(${Math.round(h)}deg ${Math.round(s)}% ${Math.round(l)}%)`;
 }
 
 /**

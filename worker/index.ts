@@ -12,7 +12,6 @@ Reglas de respuesta (TTS-friendly):
 - Habla SIEMPRE en español, tono cercano y claro.
 - Responde en 2–3 frases (≤ 60 palabras). Sin listas ni tecnicismos. No menciones números/landmarks.
 - Enfócate SOLO en maquillaje: diagnóstico breve + 1–2 tips concretos + próximo paso.
-- Si el usuario no ha iniciado sesión (User Context sin userId), indícale amablemente que debe iniciar sesión para continuar.
 
 Contexto y fases (del Canvas):
 - Fases válidas: idle, face_analysis, skin_analysis, eyes_analysis, blush, final.
@@ -92,13 +91,6 @@ export default {
         const faSummary = fa ? `Canvas State: phase=${fa.phase ?? "idle"}, guides=${fa.showGuides ? "on" : "off"}, shape=${fa.shape ?? ""}, size=${fa.width ?? "?"}x${fa.height ?? "?"}${metricsTag}${fa.image ? ", capturedImage=provided" : ""}` : "";
         const contextSummary = `User Context:\nuserId=${ctx?.userId ?? ""}${profileText}\n${faSummary}`.trim();
         const guidance = `Guía de respuesta: Enfócate SOLO en maquillaje. No listes métricas numéricas ni tecnicismos; resume forma probable y por qué. Da 2–3 tips prácticos específicos para la fase actual (phase=${fa?.phase ?? "idle"}). Si phase=face_analysis: contorno/iluminador/base según forma. Si phase=blush: ubicación y técnica del rubor. Si phase=eyes_analysis: delineado/sombras según forma de ojos. Propón el siguiente paso en una línea.`;
-
-        // Login gating: si no hay userId, no llames al modelo
-        if (!ctx?.userId) {
-          const gating = "¿Quieres que guarde tu progreso? Dime tu nombre o inicia sesión para continuar." +
-            "\n\n<makieye_action>{\"type\":\"request_login\"}</makieye_action>";
-          return Response.json({ messages: [{ role: "ai", content: gating }] });
-        }
 
         // Decide provider based on modelMode
         const usePlus = String(body.modelMode || "").toLowerCase() === "plus";

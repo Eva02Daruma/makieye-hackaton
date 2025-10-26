@@ -27,7 +27,7 @@ export default function FaceSummaryPanel() {
     try { setUserId(localStorage.getItem("makieye_user_id")); } catch {}
   }, []);
 
-  const ranking = useMemo(() => {
+  const fallbackRanking = useMemo(() => {
     if (!fa?.metrics) return [] as Array<{ shape: FaceShape; score: number; reasons: string[] }>;
     try { return rankShapesByMetrics(fa.metrics).slice(0, 2); } catch { return []; }
   }, [fa?.metrics]);
@@ -44,8 +44,9 @@ export default function FaceSummaryPanel() {
     );
   }
 
-  const primary = ranking[0];
-  const secondary = ranking[1];
+  const primary = fa.shapePrimary ?? fallbackRanking[0];
+  const secondary = fa.shapeAlternative ?? fallbackRanking[1];
+  const canonicalTitle = title(fa.shape ?? primary?.shape);
 
   return (
     <div className="w-full rounded-lg border border-neutral-800 bg-neutral-900/40 backdrop-blur-sm p-3 md:p-4">
@@ -73,7 +74,7 @@ export default function FaceSummaryPanel() {
         <div className="space-y-3">
           <div className="rounded-md border border-neutral-700 bg-neutral-900/60 p-3">
             <div className="flex items-center justify-between">
-              <div className="text-sm font-semibold text-neutral-200">{title(primary.shape)}</div>
+              <div className="text-sm font-semibold text-neutral-200">{canonicalTitle}</div>
               <ConfidenceBadge score={primary.score} />
             </div>
             <p className="mt-1 text-[12px] text-neutral-300">

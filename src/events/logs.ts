@@ -3,13 +3,20 @@ export type LogItem = {
   type: string; // e.g., capture_saved, phase_set, guides_on, guides_off, agent_note
   text: string;
   meta?: Record<string, unknown>;
+  tone?: "system" | "info" | "warning";
 };
 
 const evName = "makieye:logs:add" as const;
 
 export function emitLog(item: Omit<LogItem, "ts"> & { ts?: string }) {
   try {
-    const payload: LogItem = { ts: item.ts ?? new Date().toISOString(), type: item.type, text: item.text, meta: item.meta };
+    const payload: LogItem = {
+      ts: item.ts ?? new Date().toISOString(),
+      type: item.type,
+      text: item.text,
+      meta: item.meta,
+      tone: item.tone
+    };
     window.dispatchEvent(new CustomEvent<LogItem>(evName, { detail: payload }));
   } catch {}
 }

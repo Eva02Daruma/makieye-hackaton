@@ -253,7 +253,6 @@ export function rankShapesByMetrics(m: FaceMetrics): Array<{ shape: FaceShape; s
   const { lengthToWidth: ltow, topToBottom: t2b, midToTop: m2t, midToBottom: m2b } = m;
   const jawSharp = ((m.jawAngleLeft ?? 180) < 125) && ((m.jawAngleRight ?? 180) < 125);
 
-  const sim = (a: number, b: number) => 1 - Math.min(1, Math.abs(a - b) / Math.max(1, b));
   const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
 
   // Oval

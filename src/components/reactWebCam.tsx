@@ -2,14 +2,14 @@ import Webcam from "react-webcam";
 import { useEffect, useRef, useState, useCallback } from "react";
 import * as cam from "@mediapipe/camera_utils";
 import { FaceMesh } from "@mediapipe/face_mesh";
-import { getFaceEllipse, getCheekEllipses, analyzeFaceShape } from "./makeupComps/faceAnalysis";
+import { getFaceEllipse, getCheekEllipses, analyzeFaceShape, rankShapesByMetrics } from "./makeupComps/faceAnalysis";
 import { drawBlush } from "./makeupComps/faceBlush";
 import { estimateSkinTone, recommendBlushColor, classifySkinGroup, classifyUndertone } from "./makeupComps/toneAnalysis";
 // import { useAgent } from "agents/react";
 import { emitLandmarks } from "../events/landmarks";
 import { emitLog } from "../events/logs";
+import { emitAgentSystemMessage } from "../events/agent";
 import { beginFaceAnalysis, setFaceAnalysis, useFaceAnalysis } from "./makeupComps/faceAnalysisState";
-import { Camera, ArrowCounterClockwise } from "@phosphor-icons/react";
 
 
 
@@ -26,6 +26,20 @@ const FaceDetector = () => {
     const cameraRef = useRef<cam.Camera | null>(null);
     const lastPointsRef = useRef<Array<{ x: number; y: number }> | null>(null);
     const [capturedImage, setCapturedImage] = useState<string | null>(null);
+    const [statusNotice, setStatusNotice] = useState<string | null>(null);
+    const noticeTimeoutRef = useRef<number | null>(null);
+
+    const showCaptureNotice = (message: string) => {
+        if (noticeTimeoutRef.current) {
+            window.clearTimeout(noticeTimeoutRef.current);
+            noticeTimeoutRef.current = null;
+        }
+        setStatusNotice(message);
+        noticeTimeoutRef.current = window.setTimeout(() => {
+            setStatusNotice(null);
+            noticeTimeoutRef.current = null;
+        }, 2200);
+    };
 
     // Global analysis state (controls what to draw as guides)
     const fa = useFaceAnalysis();
@@ -159,6 +173,11 @@ const FaceDetector = () => {
         setIsDetecting(true);
         // setCapturedImage(null);
         setFaceDetected(false);
+        setStatusNotice(null);
+        if (noticeTimeoutRef.current) {
+            window.clearTimeout(noticeTimeoutRef.current);
+            noticeTimeoutRef.current = null;
+        }
         // Do not auto-enable landmarks; initial phase should show only the mask
         setPrintFaceLandmarks(false);
     };
@@ -186,7 +205,24 @@ const FaceDetector = () => {
         if (pts && pts.length) {
             try {
                 const { shape, metrics } = analyzeFaceShape(pts, w, h);
-                setFaceAnalysis({ shape, metrics, width: w, height: h, landmarks: pts.length, image: img });
+                let primary: { shape: import("./makeupComps/faceAnalysis").FaceShape; score: number; reasons: string[] } | undefined;
+                let secondary: typeof primary | undefined;
+                try {
+                    const ranking = rankShapesByMetrics(metrics);
+                    primary = ranking[0];
+                    secondary = ranking[1];
+                } catch {}
+                const canonicalShape = primary?.shape ?? shape;
+                setFaceAnalysis({
+                    shape: canonicalShape,
+                    shapePrimary: primary,
+                    shapeAlternative: secondary,
+                    metrics,
+                    width: w,
+                    height: h,
+                    landmarks: pts.length,
+                    image: img
+                });
                 const face = getFaceEllipse(pts, w, h);
                 const cheeks = getCheekEllipses(face);
                 beginFaceAnalysis({
@@ -204,7 +240,22 @@ const FaceDetector = () => {
                         emitLog({ type: "skin_tone", text: `Skin ${group} / ${under}`, meta: { h: tone.h, s: tone.s, l: tone.l, conf: tone.confidence } });
                     }
                 } catch {}
-                emitLog({ type: "capture_saved", text: "Captura guardada", meta: { shape, width: w, height: h, landmarks: pts.length } });
+                emitLog({
+                    type: "capture_saved",
+                    text: "Captura guardada",
+                    tone: "system",
+                    meta: { shape: canonicalShape, width: w, height: h, landmarks: pts.length }
+                });
+                showCaptureNotice("Captura lista para guiarte ✨");
+                emitAgentSystemMessage({
+                    text: "📸 ¡Captura lista! ¿Qué look quieres crear?",
+                    suggestions: [
+                        { label: "Look de día", prompt: "Quiero un maquillaje fresco y natural para el día." },
+                        { label: "Noche glam", prompt: "Necesito un look glamoroso para la noche." },
+                        { label: "Evento elegante", prompt: "Prepárame un maquillaje elegante para un evento especial." },
+                        { label: "Makeup rápido", prompt: "Dame un maquillaje express de 5 minutos." }
+                    ]
+                });
             } catch {}
         }
     };
@@ -214,6 +265,15 @@ const FaceDetector = () => {
         startFaceDetection();
         emitLog({ type: "retake", text: "Reiniciando captura" });
     };
+
+
+    useEffect(() => {
+        return () => {
+            if (noticeTimeoutRef.current) {
+                window.clearTimeout(noticeTimeoutRef.current);
+            }
+        };
+    }, []);
 
 
 useEffect(() => {
@@ -286,6 +346,13 @@ useEffect(() => {
                         <span className="rounded-md bg-neutral-900/70 border border-neutral-700 text-[11px] px-2 py-1 text-neutral-100">Shape: {fa.shape}</span>
                     )}
                 </div>
+                {statusNotice && (
+                    <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-20">
+                        <div className="rounded-full border border-emerald-400/60 bg-emerald-500/15 px-4 py-2 text-xs font-medium text-emerald-100 shadow-lg shadow-emerald-500/10">
+                            {statusNotice}
+                        </div>
+                    </div>
+                )}
                 <div className="absolute bottom-2 left-2 bg-neutral-900/60 text-white px-2 py-1 rounded text-[11px] border border-neutral-700">
                     {capturedImage ? "Captured" : faceDetected ? "Face detected" : "No face"}
                 </div>
@@ -298,7 +365,7 @@ useEffect(() => {
                             disabled={!faceDetected}
                             className="inline-flex items-center gap-2 rounded-md border border-neutral-600 bg-neutral-900/70 px-2.5 py-1.5 text-xs text-neutral-100 hover:bg-neutral-800 disabled:opacity-50"
                         >
-                            <Camera size={14} />
+                            {/* icon removed */}
                             Take picture
                         </button>
                     ) : (
@@ -307,7 +374,7 @@ useEffect(() => {
                             onClick={handleRetake}
                             className="inline-flex items-center gap-2 rounded-md border border-neutral-600 bg-neutral-900/70 px-2.5 py-1.5 text-xs text-neutral-100 hover:bg-neutral-800"
                         >
-                            <ArrowCounterClockwise size={14} />
+                            {/* icon removed */}
                             Retake
                         </button>
                     )}

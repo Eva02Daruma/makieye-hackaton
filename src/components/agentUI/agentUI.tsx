@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import gsap from "gsap";
-import { PaperPlaneRight } from "@phosphor-icons/react";
 import { getFaceAnalysis } from "../makeupComps/faceAnalysisState";
 import { setFaceAnalysis } from "../makeupComps/faceAnalysisState";
 import { emitLog } from "../../events/logs";
 import { emitOpenLogin } from "../../events/ui";
+import { subscribeAgentSystemMessage } from "../../events/agent";
 
 export default function AgentChatUI() {
   const [input, setInput] = useState("");
@@ -16,6 +16,7 @@ export default function AgentChatUI() {
   const listRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const initialFetchRef = useRef(false);
 
   const BASE_HIGHLIGHT_WORDS = [
     "contorno","iluminador","rubor","base","corrector","bronzer","sombras","delineado","cejas","primer","fijador","polvos","highlighter","colorete"
@@ -73,6 +74,64 @@ export default function AgentChatUI() {
       );
     }
   }, [messages]);
+
+  useEffect(() => {
+    if (initialFetchRef.current) return;
+    initialFetchRef.current = true;
+    let cancelled = false;
+    const run = async () => {
+      try {
+        setBusy(true);
+        setStatus("submitted");
+        const fa = getFaceAnalysis();
+        const userId = (() => {
+          try { return localStorage.getItem("makieye_user_id") || undefined; } catch { return undefined; }
+        })();
+        const payload = {
+          messages: [] as any[],
+          context: {
+            userId,
+            faceAnalysis: fa,
+          },
+          modelMode,
+        };
+        const res = await fetch("/api/agent/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!cancelled && res.ok) {
+          const data = await res.json().catch(() => ({ messages: [] }));
+          const aiText = data?.messages?.[0]?.content ?? "";
+          if (aiText) {
+            const aiMsg = { id: `${Date.now()}-init`, role: "assistant", parts: [{ type: "text", text: aiText }] };
+            setMessages([aiMsg]);
+          }
+        }
+      } catch {
+        // ignore initial greeting errors
+      } finally {
+        if (!cancelled) {
+          setBusy(false);
+          setStatus("idle");
+        }
+      }
+    };
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [modelMode]);
+
+  useEffect(() => {
+    const unsubscribe = subscribeAgentSystemMessage(({ text }) => {
+      const sysMsg = { id: `${Date.now()}-sys`, role: "assistant", parts: [{ type: "text", text }] };
+      setMessages((prev) => [...prev, sysMsg]);
+    });
+    return () => {
+      unsubscribe();
+    };
+  }, []);
 
   const doSubmit = async () => {
     if (!input.trim()) return;
@@ -264,7 +323,7 @@ export default function AgentChatUI() {
             aria-label="Enviar"
             title="Enviar"
           >
-            <PaperPlaneRight size={20} weight="fill" />
+          
           </button>
         </div>
       </form>

@@ -2,9 +2,8 @@ import FaceDetector from './components/reactWebCam'
 import './App.css'
 import AgentChatUI from './components/agentUI/agentUI'
 import { useEffect, useState } from 'react'
-import MakeupLogs from './components/makeupLogs'
-import PoweredByInfo from './components/poweredByinfo'
 import FaceSummaryPanel from './components/FaceSummaryPanel'
+import SkinTonePanel from './components/SkinTonePanel'
 import { subscribeOpenLogin } from './events/ui'
 
 function App() {
@@ -93,15 +92,15 @@ function App() {
             <h2 className="text-lg md:text-xl font-semibold mb-4 text-neutral-100">
               Face Detection & Preview
             </h2>
-            <div className="flex-1 min-h-0 grid grid-rows-[auto,auto,1fr] gap-3">
+            <div className="flex-1 min-h-0 grid grid-rows-[auto,1fr] gap-3">
               <div className="w-full max-h-[52dvh] overflow-hidden">
                 <FaceDetector />
               </div>
-              <div>
-                <FaceSummaryPanel />
-              </div>
-              <div className="min-h-0">
-                <MakeupLogs />
+              <div className="min-h-0 overflow-hidden">
+                <div className="h-full overflow-y-auto pr-1 space-y-3 custom-scroll">
+                  <FaceSummaryPanel />
+                  <SkinTonePanel />
+                </div>
               </div>
             </div>
           </section>
@@ -111,6 +110,9 @@ function App() {
             <h2 className="text-lg md:text-xl font-semibold mb-4 text-neutral-100">
               AI Assistant
             </h2>
+            <p className="text-sm md:text-base text-neutral-400 mb-3 md:mb-4">
+              Makieye te guía como una coach personal: observa tu lienzo, escucha lo que necesitas y responde con pasos sencillos para lograr el look que imaginas.
+            </p>
             <div className="flex-1 min-h-0">
               <AgentChatUI />
             </div>
@@ -137,7 +139,7 @@ function App() {
                 Cerrar
               </button>
             </div>
-            <PoweredByInfo />
+            
           </div>
         </div>
       )}
