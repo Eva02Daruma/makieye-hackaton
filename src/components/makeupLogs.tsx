@@ -27,7 +27,6 @@ export default function MakeupLogs() {
   }, []);
 
   const points = last?.points?.length ?? 0;
-  const ts = last ? new Date(last.timestamp).toLocaleTimeString() : "-";
 
   return (
     <div className="mt-3 md:mt-4 w-full rounded-lg border border-neutral-800 bg-neutral-900/40 backdrop-blur-sm p-3 md:p-4">

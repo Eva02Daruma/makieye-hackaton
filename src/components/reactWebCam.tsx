@@ -2,14 +2,14 @@ import Webcam from "react-webcam";
 import { useEffect, useRef, useState, useCallback } from "react";
 import * as cam from "@mediapipe/camera_utils";
 import { FaceMesh } from "@mediapipe/face_mesh";
-import { getFaceEllipse, getCheekEllipses, analyzeFaceShape } from "./makeupComps/faceAnalysis";
+import { getFaceEllipse, getCheekEllipses, analyzeFaceShape, rankShapesByMetrics } from "./makeupComps/faceAnalysis";
 import { drawBlush } from "./makeupComps/faceBlush";
 import { estimateSkinTone, recommendBlushColor, classifySkinGroup, classifyUndertone } from "./makeupComps/toneAnalysis";
 // import { useAgent } from "agents/react";
 import { emitLandmarks } from "../events/landmarks";
 import { emitLog } from "../events/logs";
 import { beginFaceAnalysis, setFaceAnalysis, useFaceAnalysis } from "./makeupComps/faceAnalysisState";
-import { Camera, ArrowCounterClockwise } from "@phosphor-icons/react";
+import { Camera, RotateCcw } from "lucide-react";
 
 
 
@@ -119,8 +119,8 @@ const FaceDetector = () => {
                 ctx.restore();
             }
 
-            // 3.5) Blush guidance overlay only if guides.cheeks is present and visible
-            if (fa.showGuides && fa.guides?.cheeks?.length) {
+            // 3.5) Blush guidance overlay only during 'blush' phase
+            if (fa.showGuides && fa.phase === "blush" && fa.guides?.cheeks?.length) {
                 const cheeks = fa.guides.cheeks;
                 // Auto-detect skin tone and recommend color if enabled (optional demo)
                 let finalBlushColor = blushColor;
@@ -185,8 +185,24 @@ const FaceDetector = () => {
         const h = video.videoHeight || 480;
         if (pts && pts.length) {
             try {
-                const { shape, metrics } = analyzeFaceShape(pts, w, h);
-                setFaceAnalysis({ shape, metrics, width: w, height: h, landmarks: pts.length, image: img });
+                const { shape: rawShape, metrics } = analyzeFaceShape(pts, w, h);
+                let dominant = rawShape;
+                try {
+                    const ranking = rankShapesByMetrics(metrics);
+                    if (ranking && ranking.length > 0) dominant = ranking[0].shape;
+                } catch {}
+                setFaceAnalysis({ shape: dominant, metrics, width: w, height: h, landmarks: pts.length, image: img });
+                // Best-effort: persist latest photo in backend for debugging / future use
+                if (img) {
+                    try {
+                        void fetch('/api/photo', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            credentials: 'include',
+                            body: JSON.stringify({ image: img })
+                        });
+                    } catch {}
+                }
                 const face = getFaceEllipse(pts, w, h);
                 const cheeks = getCheekEllipses(face);
                 beginFaceAnalysis({
@@ -195,16 +211,30 @@ const FaceDetector = () => {
                     animation: { pulse: true, glow: true, hue: 190 },
                 });
                 try {
-                    const ctx2 = canvasRef.current?.getContext("2d");
-                    if (ctx2) {
-                        const tone = estimateSkinTone(ctx2, cheeks as any);
-                        const group = classifySkinGroup(tone.l);
-                        const under = classifyUndertone(tone.h, tone.s);
-                        setFaceAnalysis({ skinTone: tone, skinGroup: group, undertone: under });
-                        emitLog({ type: "skin_tone", text: `Skin ${group} / ${under}`, meta: { h: tone.h, s: tone.s, l: tone.l, conf: tone.confidence } });
+                    // Para evitar lecturas de un canvas con overlays, muestreamos desde la imagen capturada (dataURL)
+                    if (img) {
+                        const im = new Image();
+                        im.crossOrigin = "anonymous";
+                        const loadImage = () => new Promise<void>((resolve, reject) => {
+                            im.onload = () => resolve();
+                            im.onerror = () => reject();
+                        });
+                        im.src = img;
+                        try { if ((im as any).decode) { await (im as any).decode(); } else { await loadImage(); } } catch { /* fallback silencioso */ }
+                        const off = document.createElement('canvas');
+                        off.width = w; off.height = h;
+                        const octx = off.getContext('2d');
+                        if (octx) {
+                            octx.drawImage(im, 0, 0, w, h);
+                            const tone = estimateSkinTone(octx as any, cheeks as any);
+                            const group = classifySkinGroup(tone.l);
+                            const under = classifyUndertone(tone.h, tone.s);
+                            setFaceAnalysis({ skinTone: tone, skinGroup: group, undertone: under });
+                            emitLog({ type: "skin_tone", text: `Skin ${group} / ${under}`, meta: { h: tone.h, s: tone.s, l: tone.l, conf: tone.confidence } });
+                        }
                     }
                 } catch {}
-                emitLog({ type: "capture_saved", text: "Captura guardada", meta: { shape, width: w, height: h, landmarks: pts.length } });
+                emitLog({ type: "capture_saved", text: "Captura guardada", meta: { shape: dominant, width: w, height: h, landmarks: pts.length } });
             } catch {}
         }
     };
@@ -298,7 +328,7 @@ useEffect(() => {
                             disabled={!faceDetected}
                             className="inline-flex items-center gap-2 rounded-md border border-neutral-600 bg-neutral-900/70 px-2.5 py-1.5 text-xs text-neutral-100 hover:bg-neutral-800 disabled:opacity-50"
                         >
-                            <Camera size={14} />
+                            <Camera className="w-3.5 h-3.5" />
                             Take picture
                         </button>
                     ) : (
@@ -307,7 +337,7 @@ useEffect(() => {
                             onClick={handleRetake}
                             className="inline-flex items-center gap-2 rounded-md border border-neutral-600 bg-neutral-900/70 px-2.5 py-1.5 text-xs text-neutral-100 hover:bg-neutral-800"
                         >
-                            <ArrowCounterClockwise size={14} />
+                            <RotateCcw className="w-3.5 h-3.5" />
                             Retake
                         </button>
                     )}

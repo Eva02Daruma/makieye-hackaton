@@ -112,3 +112,30 @@ export function endFaceAnalysis() {
 export function setGuidesVisible(visible: boolean) {
   setFaceAnalysis({ showGuides: visible });
 }
+
+/**
+ * Blush helpers: activan una fase dedicada para visualizar la posición del rubor
+ * usando las elipses de mejillas. El canvas ya renderiza cheeks si existen en
+ * `guides.cheeks`, por lo que solo encendemos `showGuides` y fijamos el hue.
+ */
+export function beginBlushGuides(cheeks: Array<{ cx: number; cy: number; rx: number; ry: number }>) {
+  const prev = getFaceAnalysis();
+  const nextGuides: Guides = {
+    ...prev.guides,
+    cheeks,
+    animation: { pulse: true, glow: true, hue: 350 }, // tono rosado para blush
+    faceMask: prev.guides?.faceMask,
+    eyesLines: prev.guides?.eyesLines,
+  };
+  setFaceAnalysis({ phase: "blush", showGuides: true, guides: nextGuides });
+}
+
+export function setBlushGuides(cheeks: Array<{ cx: number; cy: number; rx: number; ry: number }>) {
+  const prev = getFaceAnalysis();
+  const nextGuides: Guides = { ...(prev.guides ?? {}), cheeks } as Guides;
+  setFaceAnalysis({ guides: nextGuides });
+}
+
+export function endBlushGuides() {
+  setFaceAnalysis({ phase: "idle", showGuides: false });
+}

@@ -32,25 +32,40 @@ export function classifyUndertone(h: number, s: number): Undertone {
 
 export function buildBestMatch(group: SkinGroup, undertone: Undertone): string {
   const groupTitle = group.charAt(0).toUpperCase() + group.slice(1);
-  const extra = undertone === 'cool' ? ', pink' : undertone === 'warm' ? ', golden' : undertone === 'olive' ? ', olive' : '';
-  return `${groupTitle} with a ${undertone}${extra} undertone`;
+  if (undertone === 'cool') return `${groupTitle} with a cool, pink undertone`;
+  if (undertone === 'warm') return `${groupTitle} with a warm, golden undertone`;
+  if (undertone === 'olive') return `${groupTitle} with an olive undertone`;
+  return `${groupTitle} with a neutral undertone`;
 }
 
 export function shadeFromHsl(base: SkinTone, offsetL: number, undertone?: Undertone): { h: number; s: number; l: number } {
-  let h = base.h;
-  let s = base.s;
-  let l = Math.max(5, Math.min(95, base.l + offsetL));
-  if (undertone) {
-    if (undertone === 'cool') h = (base.h + 10) % 360;
-    else if (undertone === 'warm') h = (base.h + 40) % 360;
-    else if (undertone === 'olive') h = (base.h + 90) % 360;
-    else h = base.h;
-  }
+  // Anclar el matiz a una zona realista de piel y evitar grises por saturación muy baja.
+  const anchor = 28; // ~beige/skin mid hue
+  const sFloor = 22; // asegura color perceptible
+  const sCeil = 65;
+  // Mezcla hacia el ancla si la saturación medida es baja (más mezcla cuanto más baja)
+  const mixT = base.s < 15 ? 0.7 : base.s < 30 ? 0.45 : 0.25;
+  let h = Math.round((1 - mixT) * base.h + mixT * anchor);
+  // Ajuste sutil por undertone
+  let hueShift = 0;
+  let sAdj = 0;
+  if (undertone === 'cool') { hueShift = -4; sAdj = 0; }
+  else if (undertone === 'warm') { hueShift = 5; sAdj = 4; }
+  else if (undertone === 'olive') { hueShift = 8; sAdj = 3; }
+  // Neutral: sin cambio
+  h = (h + hueShift + 360) % 360;
+  // Saturación con piso y ligero ajuste por undertone
+  let s = Math.max(sFloor, Math.min(sCeil, base.s + sAdj));
+  // Luminosidad relativa al offset
+  let l = Math.max(8, Math.min(92, base.l + offsetL));
+  // Limitar rango de piel para evitar verdes o rojos extremos
+  if (h < 10) h = 10; if (h > 45) h = 45;
   return { h, s, l };
 }
 
 export function hslCss(h: number, s: number, l: number): string {
-  return `hsl(${Math.round(h)} ${Math.round(s)}% ${Math.round(l)}%)`;
+  // Use comma-based HSL for wider compatibility
+  return `hsl(${Math.round(h)}, ${Math.round(s)}%, ${Math.round(l)}%)`;
 }
 
 /**
@@ -61,7 +76,7 @@ export function hslCss(h: number, s: number, l: number): string {
 export function estimateSkinTone(
   ctx: CanvasRenderingContext2D,
   cheeks: Ellipse[],
-  sampleStep: number = 4
+  sampleStep: number = 6
 ): SkinTone {
   const w = ctx.canvas.width;
   const h = ctx.canvas.height;
@@ -70,29 +85,42 @@ export function estimateSkinTone(
 
   for (const cheek of cheeks) {
     ctx.save();
-    // Clip a la elipse de la mejilla
-    ctx.beginPath();
-    ctx.ellipse(cheek.cx, cheek.cy, cheek.rx, cheek.ry, cheek.rotation, 0, Math.PI * 2);
-    ctx.clip();
+    try {
+      // Clip a la elipse de la mejilla
+      ctx.beginPath();
+      ctx.ellipse(cheek.cx, cheek.cy, cheek.rx, cheek.ry, cheek.rotation, 0, Math.PI * 2);
+      ctx.clip();
 
-    // Muestrear píxeles dentro de la elipse
-    const minX = Math.max(0, Math.floor(cheek.cx - cheek.rx));
-    const maxX = Math.min(w, Math.ceil(cheek.cx + cheek.rx));
-    const minY = Math.max(0, Math.floor(cheek.cy - cheek.ry));
-    const maxY = Math.min(h, Math.ceil(cheek.cy + cheek.ry));
+      // Region a muestrear
+      const minX = Math.max(0, Math.floor(cheek.cx - cheek.rx));
+      const maxX = Math.min(w, Math.ceil(cheek.cx + cheek.rx));
+      const minY = Math.max(0, Math.floor(cheek.cy - cheek.ry));
+      const maxY = Math.min(h, Math.ceil(cheek.cy + cheek.ry));
+      const width = Math.max(1, maxX - minX);
 
-    for (let y = minY; y < maxY; y += sampleStep) {
-      for (let x = minX; x < maxX; x += sampleStep) {
-        const imageData = ctx.getImageData(x, y, 1, 1);
-        const [r, g, b] = imageData.data;
-        // Filtro básico: evitar píxeles muy oscuros (sombras) o muy claros (reflejos)
-        const brightness = (r + g + b) / 3;
-        if (brightness > 40 && brightness < 220) {
-          samples.push({ r, g, b });
+      for (let y = minY; y < maxY; y += sampleStep) {
+        let row: ImageData | null = null;
+        try {
+          row = ctx.getImageData(minX, y, width, 1);
+        } catch {
+          row = null;
+        }
+        if (!row) continue;
+        const data = row.data;
+        for (let x = 0; x < width; x += sampleStep) {
+          const i = x * 4;
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          const brightness = (r + g + b) / 3;
+          if (brightness > 40 && brightness < 220) {
+            samples.push({ r, g, b });
+          }
         }
       }
+    } finally {
+      ctx.restore();
     }
-    ctx.restore();
   }
 
   if (samples.length === 0) {

@@ -8,23 +8,8 @@
 	"main": "worker/index.ts",
 	"compatibility_date": "2025-10-24",
 	"compatibility_flags": ["nodejs_compat"],
-	"durable_objects": {
-		"bindings": [
-			{ "name": "MyAgent", "class_name": "MyAgent" },
-			{ "name": "Chat", "class_name": "Chat" }
-
-		]
-	},
-	"migrations": [
-		{
-			"tag": "v1",
-			"new_sqlite_classes": ["MyAgent"]
-		},
-		{
-			"tag": "v2",
-			"new_sqlite_classes": ["Chat"]
-		}
-	],
+	// Durable Objects removed (agent migrado a Python)
+	// Migration to delete old Durable Objects
 	"assets": {
 		"not_found_handling": "single-page-application"
 	},
@@ -50,7 +35,26 @@
 	"vars": {
 		"LLM_MODEL": "groq/llama-3.1-8b-instant",
 		"VISION_LLM_MODEL": "meta-llama/llama-4-scout-17b-16e-instruct",
-		"GROQ_API_KEY": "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"
+		"GROQ_API_KEY": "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",
+		"PY_AGENT_URL": "http://localhost:8000",
+		"AGENT_SHARED_SECRET": "dev123"
+	},
+
+	// Production overrides
+	"env": {
+		"production": {
+			"vars": {
+				"PY_AGENT_URL": "https://YOUR-PY-AGENT",
+				"AGENT_SHARED_SECRET": "SET-IN-SECRETS"
+			},
+			"migrations": [
+				{
+					"tag": "v1",
+					"new_classes": [],
+					"deleted_classes": ["MyAgent", "Chat"]
+				}
+			]
+		}
 	}
 	/**
 	 * Smart Placement

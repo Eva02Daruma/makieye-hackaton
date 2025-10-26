@@ -1,20 +1,20 @@
-import { Cloud, BracketsAngle, Cpu, Brain, MicrophoneStage, VideoCamera, Lightning, RocketLaunch } from "@phosphor-icons/react";
+import { Cloud, Code2, Cpu, Brain, Mic, Video, Zap, Rocket } from "lucide-react";
 import type { ReactNode } from "react";
 
 type Item = { name: string; icon: ReactNode; url?: string; tag?: string };
 
 const ITEMS: Item[] = [
-  { name: "Cloudflare Workers", icon: <Cloud size={16} weight="bold" />, url: "https://developers.cloudflare.com/workers/" },
-  { name: "Cloudflare Agents", icon: <RocketLaunch size={16} weight="bold" />, url: "https://developers.cloudflare.com/agents/" },
-  { name: "Hono", icon: <BracketsAngle size={16} weight="bold" />, url: "https://hono.dev/" },
-  { name: "Groq LLM", icon: <Cpu size={16} weight="bold" />, url: "https://groq.com/" },
-  { name: "LangChain", icon: <Brain size={16} weight="bold" />, url: "https://js.langchain.com/" },
-  { name: "LangGraph", icon: <Brain size={16} />, url: "https://langgraph.dev/" },
-  { name: "LangSmith", icon: <Lightning size={16} weight="bold" />, url: "https://www.langchain.com/langsmith" },
-  { name: "ElevenLabs TTS", icon: <MicrophoneStage size={16} weight="bold" />, url: "https://elevenlabs.io/" },
-  { name: "MediaPipe FaceMesh", icon: <VideoCamera size={16} weight="bold" />, url: "https://developers.google.com/mediapipe" },
-  { name: "React", icon: <BracketsAngle size={16} />, url: "https://react.dev/" },
-  { name: "TailwindCSS", icon: <BracketsAngle size={16} />, url: "https://tailwindcss.com/" }
+  { name: "Cloudflare Workers", icon: <Cloud className="w-4 h-4" />, url: "https://developers.cloudflare.com/workers/" },
+  { name: "Cloudflare Agents", icon: <Rocket className="w-4 h-4" />, url: "https://developers.cloudflare.com/agents/" },
+  { name: "Hono", icon: <Code2 className="w-4 h-4" />, url: "https://hono.dev/" },
+  { name: "Groq LLM", icon: <Cpu className="w-4 h-4" />, url: "https://groq.com/" },
+  { name: "LangChain", icon: <Brain className="w-4 h-4" />, url: "https://js.langchain.com/" },
+  { name: "LangGraph", icon: <Brain className="w-4 h-4" />, url: "https://langgraph.dev/" },
+  { name: "LangSmith", icon: <Zap className="w-4 h-4" />, url: "https://www.langchain.com/langsmith" },
+  { name: "ElevenLabs TTS", icon: <Mic className="w-4 h-4" />, url: "https://elevenlabs.io/" },
+  { name: "MediaPipe FaceMesh", icon: <Video className="w-4 h-4" />, url: "https://developers.google.com/mediapipe" },
+  { name: "React", icon: <Code2 className="w-4 h-4" />, url: "https://react.dev/" },
+  { name: "TailwindCSS", icon: <Code2 className="w-4 h-4" />, url: "https://tailwindcss.com/" }
 ];
 
 export default function PoweredByInfo() {

@@ -10,13 +10,110 @@ const g = globalThis as unknown as {
   __MAKIEYE_DB?: {
     profiles: Map<string, FaceProfile>;
     steps: Map<string, Array<{ ts: string; step: string; detail?: string }>>;
+    photos?: Map<string, { image: string; at: string }>;
   };
 };
 if (!g.__MAKIEYE_DB) {
-  g.__MAKIEYE_DB = { profiles: new Map(), steps: new Map() };
+  g.__MAKIEYE_DB = { profiles: new Map(), steps: new Map(), photos: new Map() };
 }
 
 const app = new Hono();
+
+// Helpers: base64url and crypto utilities
+function b64url(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let str = '';
+  for (let i = 0; i < bytes.length; i++) str += String.fromCharCode(bytes[i]);
+  // @ts-ignore btoa is global in Workers
+  const b64 = btoa(str);
+  return b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+async function pbkdf2(password: string, salt: Uint8Array, iterations = 150_000, length = 32): Promise<ArrayBuffer> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+  // Copy to a standalone ArrayBuffer to satisfy strict BufferSource typing in some TS setups
+  const saltBuf = new ArrayBuffer(salt.byteLength);
+  new Uint8Array(saltBuf).set(salt);
+  return await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: saltBuf, iterations }, key, length * 8);
+}
+
+async function hmacSHA256(secret: string, data: string): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(data));
+  return b64url(sig);
+}
+
+function b64urlToBytes(s: string): Uint8Array {
+  const pad = s.length % 4 === 2 ? '==' : s.length % 4 === 3 ? '=' : '';
+  const b64 = s.replace(/-/g, '+').replace(/_/g, '/') + pad;
+  // @ts-ignore atob is global in Workers
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function timingSafeEq(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let v = 0;
+  for (let i = 0; i < a.length; i++) v |= a[i] ^ b[i];
+  return v === 0;
+}
+
+function getSecret(c: any): string {
+  const secret = String((c.env as any)?.SESSION_SECRET || '').trim();
+  return secret || 'dev-secret-change-me';
+}
+
+function signSession(userId: string, maxAgeSec = 60 * 60 * 24 * 30): { value: string; expires: number } {
+  const now = Math.floor(Date.now() / 1000);
+  const exp = now + maxAgeSec;
+  const data = `${userId}.${exp}`;
+  return { value: data, expires: exp };
+}
+
+async function withSignature(secret: string, value: string): Promise<string> {
+  const sig = await hmacSHA256(secret, value);
+  return `${value}.${sig}`;
+}
+
+async function verifySession(secret: string, cookie: string | null): Promise<string | null> {
+  if (!cookie) return null;
+  const parts = cookie.split('.');
+  if (parts.length !== 3) return null;
+  const [uid, expStr, sig] = parts;
+  const data = `${uid}.${expStr}`;
+  const expected = await hmacSHA256(secret, data);
+  if (!timingSafeEq(b64urlToBytes(expected), b64urlToBytes(sig))) return null;
+  const exp = parseInt(expStr, 10) || 0;
+  if (exp <= Math.floor(Date.now() / 1000)) return null;
+  return uid;
+}
+
+async function ensureUserTable(db: any) {
+  if (!db) return;
+  try {
+    await db.prepare(
+      'CREATE TABLE IF NOT EXISTS users (\n        id TEXT PRIMARY KEY,\n        email TEXT,\n        username TEXT,\n        password_hash TEXT,\n        password_salt TEXT,\n        created_at TEXT DEFAULT CURRENT_TIMESTAMP\n      )'
+    ).run();
+  } catch {}
+  try { await db.prepare('ALTER TABLE users ADD COLUMN password_hash TEXT').run(); } catch {}
+  try { await db.prepare('ALTER TABLE users ADD COLUMN password_salt TEXT').run(); } catch {}
+}
+
+async function ensureProfileTable(db: any) {
+  if (!db) return;
+  try {
+    await db.prepare(
+      'CREATE TABLE IF NOT EXISTS user_face_profile (\n        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,\n        shape TEXT,\n        skinTone TEXT,\n        undertone TEXT,\n        eyeShape TEXT,\n        notes TEXT,\n        updatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP\n      )'
+    ).run();
+  } catch {}
+  try { await db.prepare('ALTER TABLE user_face_profile ADD COLUMN eyeShape TEXT').run(); } catch {}
+  try { await db.prepare('ALTER TABLE user_face_profile ADD COLUMN notes TEXT').run(); } catch {}
+  try { await db.prepare('ALTER TABLE user_face_profile ADD COLUMN updatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP').run(); } catch {}
+}
 
 app.get('/api/health', (c) => {
   const env = c.env as any;
@@ -33,37 +130,104 @@ app.get('/api/health', (c) => {
     OPENAI_API_KEY: Boolean(env?.OPENAI_API_KEY),
     ELEVENLABS_API_KEY: Boolean(env?.ELEVENLABS_API_KEY),
   };
-  return c.json({ ok: true, env: 'worker', bindings: { d1, AI: hasAI }, provider, secrets });
+  // Try to parse session
+  const sid = getCookie(c, 'makieye_session') || null;
+  return c.json({ ok: true, env: 'worker', bindings: { d1, AI: hasAI }, provider, secrets, sessionCookie: Boolean(sid) });
 });
 
-app.get('/api/session', (c) => {
-  const id = getCookie(c, 'makieye_session') || null;
-  return c.json({ userId: id });
+// Login status alias
+app.get('/api/login/status', async (c) => {
+  const secret = getSecret(c);
+  const raw = getCookie(c, 'makieye_session') || null;
+  const uid = await verifySession(secret, raw);
+  return c.json({ status: Boolean(uid), userId: uid || null });
 });
 
-app.post('/api/session/login', async (c) => {
-  const b = (await c.req.json().catch(() => ({}))) as any;
-  let id = (b?.userId as string) || '';
-  if (!id) id = crypto.randomUUID();
-  const email = (b?.email as string) || null;
-  const username = (b?.username as string) || null;
-  const db = (c.env as any)?.DB || (c.env as any)?.db || (c.env as any)?.MAKIEYEDB;
+// Session: verify signed cookie
+app.get('/api/session/me', async (c) => {
+  const secret = getSecret(c);
+  const raw = getCookie(c, 'makieye_session') || null;
+  const uid = await verifySession(secret, raw);
+  return c.json({ userId: uid });
+});
+
+// Signup with password (email-only)
+const SignupSchema = z.object({ email: z.string().email(), password: z.string().min(6).max(128) });
+app.post('/api/session/signup', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as unknown;
+  const parsed = SignupSchema.safeParse(body);
+  if (!parsed.success) return c.json({ error: 'invalid_body', issues: parsed.error.flatten() }, 400);
   try {
+    const db = (c.env as any)?.DB || (c.env as any)?.db || (c.env as any)?.MAKIEYEDB;
+    await ensureUserTable(db);
+    await ensureProfileTable(db);
+    const id = crypto.randomUUID();
     if (db) {
-      await db.prepare('INSERT OR IGNORE INTO users (id, email, username) VALUES (?,?,?)').bind(id, email, username).run();
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const hash = await pbkdf2(parsed.data.password, salt);
+      const uname = (parsed.data.email.split('@')[0] || null);
+      await db.prepare('INSERT OR IGNORE INTO users (id, email, username, password_hash, password_salt) VALUES (?,?,?,?,?)')
+        .bind(id, parsed.data.email, uname, b64url(hash), b64url(salt.buffer))
+        .run();
       await db.prepare('INSERT OR IGNORE INTO user_face_profile (user_id) VALUES (?)').bind(id).run();
     } else {
       const now = new Date().toISOString();
       const obj: FaceProfile = { id, updatedAt: now } as any;
       g.__MAKIEYE_DB!.profiles.set(id, obj);
     }
-  } catch {
-    const now = new Date().toISOString();
-    const obj: FaceProfile = { id, updatedAt: now } as any;
-    g.__MAKIEYE_DB!.profiles.set(id, obj);
+    const secret = getSecret(c);
+    const data = signSession(id);
+    const cookie = await withSignature(secret, data.value);
+    const isHttps = (() => { try { return new URL(c.req.url).protocol === 'https:' } catch { return true } })();
+    setCookie(c, 'makieye_session', cookie, { httpOnly: true, path: '/', sameSite: 'Lax', secure: isHttps, maxAge: 60 * 60 * 24 * 30 });
+    return c.json({ userId: id });
+  } catch (e) {
+    return c.json({ error: 'signup_failed' }, 500);
   }
-  setCookie(c, 'makieye_session', id, { httpOnly: true, path: '/', sameSite: 'Lax', secure: true, maxAge: 60 * 60 * 24 * 30 });
-  return c.json({ userId: id });
+});
+
+// Login with password (email-only)
+const LoginSchema = z.object({ email: z.string().email(), password: z.string().min(6).max(128) });
+app.post('/api/session/login', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as unknown;
+  const parsed = LoginSchema.safeParse(body);
+  if (!parsed.success) return c.json({ error: 'invalid_body', issues: parsed.error.flatten() }, 400);
+  const db = (c.env as any)?.DB || (c.env as any)?.db || (c.env as any)?.MAKIEYEDB;
+  await ensureUserTable(db);
+  if (!db) return c.json({ error: 'no_db' }, 500);
+  const row = await db
+    .prepare('SELECT id, email, username, password_hash, password_salt FROM users WHERE email = ? ORDER BY (password_hash IS NOT NULL) DESC LIMIT 1')
+    .bind(parsed.data.email)
+    .first();
+  if (!row?.password_hash || !row?.password_salt) {
+    // POC migration path: if legacy user exists without password set, set it now.
+    try {
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const hash = await pbkdf2(parsed.data.password, salt);
+      await db
+        .prepare('UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?')
+        .bind(b64url(hash), b64url(salt.buffer), String(row.id))
+        .run();
+      const secret = getSecret(c);
+      const data = signSession(String(row.id));
+      const cookie = await withSignature(secret, data.value);
+      const isHttps = (() => { try { return new URL(c.req.url).protocol === 'https:' } catch { return true } })();
+      setCookie(c, 'makieye_session', cookie, { httpOnly: true, path: '/', sameSite: 'Lax', secure: isHttps, maxAge: 60 * 60 * 24 * 30 });
+      return c.json({ userId: String(row.id) });
+    } catch {
+      return c.json({ error: 'invalid_credentials' }, 401);
+    }
+  }
+  const saltBytes = b64urlToBytes(String(row.password_salt));
+  const hash = await pbkdf2(parsed.data.password, saltBytes);
+  const ok = timingSafeEq(new Uint8Array(hash), b64urlToBytes(String(row.password_hash)));
+  if (!ok) return c.json({ error: 'invalid_credentials' }, 401);
+  const secret = getSecret(c);
+  const data = signSession(String(row.id));
+  const cookie = await withSignature(secret, data.value);
+  const isHttps = (() => { try { return new URL(c.req.url).protocol === 'https:' } catch { return true } })();
+  setCookie(c, 'makieye_session', cookie, { httpOnly: true, path: '/', sameSite: 'Lax', secure: isHttps, maxAge: 60 * 60 * 24 * 30 });
+  return c.json({ userId: String(row.id) });
 });
 
 app.post('/api/session/logout', (c) => {
@@ -76,6 +240,7 @@ app.get('/api/profile/:id', async (c) => {
   const id = c.req.param('id');
   const db = (c.env as any)?.DB || (c.env as any)?.db || (c.env as any)?.MAKIEYEDB;
   if (db) {
+    await ensureProfileTable(db);
     const row = await db
       .prepare('SELECT user_id AS id, shape, skinTone, undertone, eyeShape, notes, updatedAt FROM user_face_profile WHERE user_id = ?')
       .bind(id)
@@ -95,6 +260,7 @@ app.post('/api/profile', async (c) => {
   const id = parsed.data.id || crypto.randomUUID();
   const db = (c.env as any)?.DB || (c.env as any)?.db || (c.env as any)?.MAKIEYEDB;
   if (db) {
+    await ensureProfileTable(db);
     await db.prepare('INSERT OR IGNORE INTO users (id) VALUES (?)').bind(id).run();
     await db
       .prepare(
@@ -127,6 +293,7 @@ app.put('/api/profile/:id', async (c) => {
   const incoming = (typeof unsafe === 'object' && unsafe !== null ? unsafe : {}) as Record<string, unknown>;
   const db = (c.env as any)?.DB || (c.env as any)?.db || (c.env as any)?.MAKIEYEDB;
   if (db) {
+    await ensureProfileTable(db);
     const existing = await db
       .prepare('SELECT user_id AS id, shape, skinTone, undertone, eyeShape, notes, updatedAt FROM user_face_profile WHERE user_id = ?')
       .bind(id)
@@ -206,6 +373,67 @@ app.post('/api/analysis/face-shape', async (c) => {
   if (!parsed.success) return c.json({ error: 'invalid_body', issues: parsed.error.flatten() }, 400);
   const { shape, metrics } = analyzeFaceShape(parsed.data.points, parsed.data.width, parsed.data.height);
   return c.json({ shape, metrics });
+});
+
+// Text-to-Speech (TTS) via ElevenLabs (if available)
+app.post('/api/tts', async (c) => {
+  try {
+    const env = c.env as any;
+    const key = String(env?.ELEVENLABS_API_KEY || '').trim();
+    const body = (await c.req.json().catch(() => ({}))) as any;
+    const text: string = String(body?.text || '').trim();
+    const voiceId = String(env?.ELEVENLABS_VOICE_ID || '21m00Tcm4TlvDq8ikWAM'); // default sample voice
+    if (!text) return c.body(null, 204);
+    if (!key) return c.body(null, 204); // no key configured → no audio, but no 500 either
+
+    const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}/stream?optimize_streaming_latency=0`, {
+      method: 'POST',
+      headers: {
+        'xi-api-key': key,
+        'Content-Type': 'application/json',
+        'Accept': 'audio/mpeg'
+      },
+      body: JSON.stringify({
+        text,
+        model_id: env?.ELEVENLABS_MODEL_ID || undefined,
+        voice_settings: { stability: 0.5, similarity_boost: 0.8 }
+      })
+    });
+    if (!r.ok || !r.body) {
+      return c.json({ error: 'tts_failed', status: r.status }, 500);
+    }
+    return new Response(r.body, { headers: { 'Content-Type': 'audio/mpeg' } });
+  } catch (e) {
+    return c.body(null, 204);
+  }
+});
+
+// Photo endpoints (POC): store latest photo per user in memory
+const PhotoSchema = z.object({ image: z.string().min(10) });
+app.post('/api/photo', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as unknown;
+  const parsed = PhotoSchema.safeParse(body);
+  if (!parsed.success) return c.json({ error: 'invalid_body', issues: parsed.error.flatten() }, 400);
+  const secret = getSecret(c);
+  const raw = getCookie(c, 'makieye_session') || null;
+  const uid = await verifySession(secret, raw);
+  const userId = uid || 'anonymous';
+  const at = new Date().toISOString();
+  try {
+    if (!g.__MAKIEYE_DB!.photos) g.__MAKIEYE_DB!.photos = new Map();
+    g.__MAKIEYE_DB!.photos!.set(userId, { image: parsed.data.image, at });
+  } catch {}
+  return c.json({ ok: true, userId, at });
+});
+
+app.get('/api/photo/taked', async (c) => {
+  const secret = getSecret(c);
+  const raw = getCookie(c, 'makieye_session') || null;
+  const uid = await verifySession(secret, raw);
+  const userId = uid || 'anonymous';
+  const entry = g.__MAKIEYE_DB!.photos?.get(userId) || null;
+  if (!entry) return c.json({ photo: null }, 404);
+  return c.json({ photo: entry.image, at: entry.at, userId });
 });
 
 export default app;

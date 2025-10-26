@@ -1,8 +1,6 @@
 import { ChatGroq } from "@langchain/groq";
 import { AIMessage, HumanMessage, SystemMessage, type BaseMessage } from "@langchain/core/messages";
 import apiApp from "../src/api/app";
-export { MyAgent } from "./agents/myAgent";
-export { Chat } from "../src/server";
 
 // Inline system prompt (TTS‑friendly, alineado con myAgent)
 const SYSTEM_PROMPT = `
@@ -75,9 +73,25 @@ export default {
 
         // Build context summary SystemMessage if provided
         const ctx = (body as any).context || {};
+        // Sanitize/override session from cookie (do not trust front localStorage)
+        try {
+          const meUrl = new URL('/api/session/me', request.url);
+          const meRes = await fetch(meUrl.toString(), { headers: { Cookie: request.headers.get('Cookie') || '' } });
+          if (meRes.ok) {
+            const meJson = (await meRes.json().catch(() => ({}))) as any;
+            const uid = (meJson && typeof meJson === 'object' ? (meJson as any).userId : null) || null;
+            if (uid) {
+              (ctx as any).userId = uid;
+              (ctx as any).isLoggedIn = true;
+            } else {
+              (ctx as any).isLoggedIn = false;
+              if ((ctx as any).userId) delete (ctx as any).userId;
+            }
+          }
+        } catch {}
         let profileText = "";
         try {
-          const uid = ctx?.userId;
+          const uid = (ctx as any)?.userId as string | undefined;
           if (uid) {
             const profUrl = new URL(`/api/profile/${uid}`, request.url);
             const profRes = await fetch(profUrl.toString(), { method: "GET" });
@@ -87,14 +101,14 @@ export default {
             }
           }
         } catch {}
-        const fa = ctx?.faceAnalysis ?? {};
+        const fa = (ctx as any)?.faceAnalysis ?? {};
         const metricsTag = fa?.metrics ? ", metrics=available" : ""; // do not leak numbers
         const faSummary = fa ? `Canvas State: phase=${fa.phase ?? "idle"}, guides=${fa.showGuides ? "on" : "off"}, shape=${fa.shape ?? ""}, size=${fa.width ?? "?"}x${fa.height ?? "?"}${metricsTag}${fa.image ? ", capturedImage=provided" : ""}` : "";
-        const contextSummary = `User Context:\nuserId=${ctx?.userId ?? ""}${profileText}\n${faSummary}`.trim();
+        const contextSummary = `User Context:\nuserId=${(ctx as any)?.userId ?? ""}${profileText}\n${faSummary}`.trim();
         const guidance = `Guía de respuesta: Enfócate SOLO en maquillaje. No listes métricas numéricas ni tecnicismos; resume forma probable y por qué. Da 2–3 tips prácticos específicos para la fase actual (phase=${fa?.phase ?? "idle"}). Si phase=face_analysis: contorno/iluminador/base según forma. Si phase=blush: ubicación y técnica del rubor. Si phase=eyes_analysis: delineado/sombras según forma de ojos. Propón el siguiente paso en una línea.`;
 
         // Login gating: si no hay userId, no llames al modelo
-        if (!ctx?.userId) {
+        if (!(ctx as any)?.userId) {
           const gating = "¿Quieres que guarde tu progreso? Dime tu nombre o inicia sesión para continuar." +
             "\n\n<makieye_action>{\"type\":\"request_login\"}</makieye_action>";
           return Response.json({ messages: [{ role: "ai", content: gating }] });
@@ -113,18 +127,41 @@ export default {
           for (let i = lcMessages.length - 1; i >= 0; i--) {
             if (lcMessages[i] instanceof HumanMessage) { lastUser = String(lcMessages[i].content ?? ""); break; }
           }
-          const contents: any[] = [{ type: "text", text: lastUser || "" }];
+          // Workers AI multimodal expects input_text/input_image content types
+          const contents: any[] = [{ type: "input_text", text: lastUser || "" }];
           if (fa?.image && typeof fa.image === "string") {
-            contents.push({ type: "image_url", image_url: fa.image });
+            contents.push({ type: "input_image", image_url: fa.image });
           }
           const aiInput = { messages: [ { role: "system", content: sys }, { role: "user", content: contents } ] } as any;
-          const result = await (env as any).AI.run(modelId, aiInput);
-          let text = "";
-          if (result?.output_text) text = result.output_text;
-          else if (result?.response) text = result.response;
-          else if (Array.isArray(result?.choices)) text = String(result.choices?.[0]?.message?.content ?? "");
-          else text = typeof result === "string" ? result : JSON.stringify(result);
-          return Response.json({ messages: [{ role: "ai", content: text }] });
+          try {
+            const result = await (env as any).AI.run(modelId, aiInput);
+            let text = "";
+            if (result?.output_text) text = result.output_text;
+            else if (result?.response) text = result.response;
+            else if (Array.isArray(result?.choices)) text = String(result.choices?.[0]?.message?.content ?? "");
+            else text = typeof result === "string" ? result : JSON.stringify(result);
+            return Response.json({ messages: [{ role: "ai", content: text }] });
+          } catch (e) {
+            // Fall through to Groq path below if Workers AI fails (e.g., 1031)
+          }
+        }
+
+        // If Python agent URL is configured, proxy basic mode first
+        if (!usePlus && (env as any).PY_AGENT_URL) {
+          try {
+            const pyUrlBase = (env as any).PY_AGENT_URL as string;
+            const pyUrl = new URL('/agent/chat', pyUrlBase).toString();
+            const token = (env as any).AGENT_SHARED_SECRET || '';
+            const proxied = await fetch(pyUrl, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', 'x-agent-token': token },
+              body: JSON.stringify({ messages: uiMessages, context: ctx, modelMode: body.modelMode || 'basic' })
+            });
+            if (proxied.ok) {
+              const json = await proxied.json();
+              return Response.json(json);
+            }
+          } catch {}
         }
 
         // Default Groq path
@@ -150,13 +187,13 @@ export default {
     if (url.pathname === "/api/tts" && request.method === "POST") {
       try {
         if (!env.ELEVENLABS_API_KEY) {
-          return new Response("ELEVENLABS_API_KEY is not set", { status: 500 });
+          return new Response(null, { status: 204 });
         }
         const body = (await request.json().catch(() => ({}))) as { text?: string; voiceId?: string };
         const text = body?.text ?? "";
         const voiceId = body?.voiceId;
         const t = (text ?? "").toString().slice(0, 4000); // API text limit safeguard
-        if (!t) return new Response("Missing text", { status: 400 });
+        if (!t) return new Response(null, { status: 204 });
         const voice = (voiceId as string) || ((env as any).ELEVENLABS_VOICE_ID as string) || "pNInz6obpgDQGcFmaJgB";
         const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voice}`, {
           method: "POST",
@@ -168,15 +205,14 @@ export default {
           body: JSON.stringify({ text: t, model_id: (env as any).ELEVENLABS_MODEL_ID || "eleven_multilingual_v2" })
         });
         if (!res.ok) {
-          const errText = await res.text();
-          return new Response(`TTS failed: ${res.status} ${errText}`, { status: 502 });
+          return new Response(null, { status: 204 });
         }
         return new Response(res.body, {
           status: 200,
           headers: { "content-type": "audio/mpeg", "cache-control": "no-store" }
         });
       } catch (e) {
-        return new Response(`TTS error: ${e}`, { status: 500 });
+        return new Response(null, { status: 204 });
       }
     }
 

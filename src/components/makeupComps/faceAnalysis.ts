@@ -111,6 +111,27 @@ function widthAtY(hull: Array<{ x: number; y: number }>, y0: number): number {
   return xs[xs.length - 1] - xs[0];
 }
 
+function median(values: number[]): number {
+  const arr = values.filter((v) => Number.isFinite(v) && v > 0).sort((a, b) => a - b);
+  if (arr.length === 0) return 0;
+  const m = Math.floor(arr.length / 2);
+  return arr.length % 2 ? arr[m] : (arr[m - 1] + arr[m]) / 2;
+}
+
+function robustWidthAtY(
+  hull: Array<{ x: number; y: number }>,
+  y0: number,
+  minY: number,
+  maxY: number,
+  L: number
+): number {
+  const delta = Math.max(1, 0.02 * L);
+  const ys = [y0 - 2 * delta, y0 - delta, y0, y0 + delta, y0 + 2 * delta]
+    .map((y) => Math.max(minY + 1, Math.min(maxY - 1, y)));
+  const ws = ys.map((y) => widthAtY(hull, y));
+  return median(ws);
+}
+
 function angle(p: { x: number; y: number }, q: { x: number; y: number }, r: { x: number; y: number }): number {
   const v1x = p.x - q.x;
   const v1y = p.y - q.y;
@@ -149,20 +170,27 @@ export function analyzeFaceShape(
   h: number
 ): { shape: FaceShape; metrics: FaceMetrics } {
   const pts = toPixels(points, w, h);
-  let minY = Infinity,
-    maxY = -Infinity;
+  let meanX = 0, meanY = 0;
+  for (const p of pts) { meanX += p.x; meanY += p.y; }
+  meanX /= Math.max(1, pts.length); meanY /= Math.max(1, pts.length);
+  let sxx = 0, syy = 0, sxy = 0;
   for (const p of pts) {
-    if (p.y < minY) minY = p.y;
-    if (p.y > maxY) maxY = p.y;
+    const dx = p.x - meanX; const dy = p.y - meanY;
+    sxx += dx * dx; syy += dy * dy; sxy += dx * dy;
   }
+  const angleRad = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+  const ca = Math.cos(-angleRad), sa = Math.sin(-angleRad);
+  const rpts = pts.map((p) => ({ x: meanX + (p.x - meanX) * ca - (p.y - meanY) * sa, y: meanY + (p.x - meanX) * sa + (p.y - meanY) * ca }));
+  let minY = Infinity, maxY = -Infinity;
+  for (const p of rpts) { if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y; }
   const L = Math.max(1, maxY - minY);
-  const hull = convexHull(pts);
+  const hull = convexHull(rpts);
   const yTop = minY + 0.2 * L;
   const yMid = minY + 0.5 * L;
   const yBot = minY + 0.8 * L;
-  const Wt = widthAtY(hull, yTop);
-  const Wm = widthAtY(hull, yMid);
-  const Wb = widthAtY(hull, yBot);
+  const Wt = robustWidthAtY(hull, yTop, minY, maxY, L);
+  const Wm = robustWidthAtY(hull, yMid, minY, maxY, L);
+  const Wb = robustWidthAtY(hull, yBot, minY, maxY, L);
   const ltow = L / Math.max(1, Wm);
   const t2b = Wt / Math.max(1, Wb);
   const m2t = Wm / Math.max(1, Wt);
@@ -253,7 +281,6 @@ export function rankShapesByMetrics(m: FaceMetrics): Array<{ shape: FaceShape; s
   const { lengthToWidth: ltow, topToBottom: t2b, midToTop: m2t, midToBottom: m2b } = m;
   const jawSharp = ((m.jawAngleLeft ?? 180) < 125) && ((m.jawAngleRight ?? 180) < 125);
 
-  const sim = (a: number, b: number) => 1 - Math.min(1, Math.abs(a - b) / Math.max(1, b));
   const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
 
   // Oval

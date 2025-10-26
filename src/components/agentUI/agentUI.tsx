@@ -1,21 +1,29 @@
 import { useEffect, useRef, useState } from "react";
 import gsap from "gsap";
-import { PaperPlaneRight } from "@phosphor-icons/react";
+import { Send, Volume2, VolumeX } from "lucide-react";
 import { getFaceAnalysis } from "../makeupComps/faceAnalysisState";
 import { setFaceAnalysis } from "../makeupComps/faceAnalysisState";
 import { emitLog } from "../../events/logs";
 import { emitOpenLogin } from "../../events/ui";
 
-export default function AgentChatUI() {
+interface AgentChatUIProps {
+  userName?: string;
+  userId?: string;
+}
+
+export default function AgentChatUI({ userName = "", userId }: AgentChatUIProps) {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<"idle" | "submitted" | "streaming">("idle");
   const [messages, setMessages] = useState<any[]>([]);
   const [lastError, setLastError] = useState<string | null>(null);
   const [modelMode, setModelMode] = useState<"basic" | "plus">("basic");
+  const [audioEnabled, setAudioEnabled] = useState<boolean>(true);
+  const [typewriterText, setTypewriterText] = useState<Record<string, string>>({});
   const listRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const typewriterTimers = useRef<Record<string, NodeJS.Timeout>>({});
 
   const BASE_HIGHLIGHT_WORDS = [
     "contorno","iluminador","rubor","base","corrector","bronzer","sombras","delineado","cejas","primer","fijador","polvos","highlighter","colorete"
@@ -74,6 +82,113 @@ export default function AgentChatUI() {
     }
   }, [messages]);
 
+  // Typewriter effect for assistant messages
+  useEffect(() => {
+    messages.forEach((msg) => {
+      if (msg.role === "assistant" && !typewriterText[msg.id]) {
+        const fullText = msg.parts?.map((p: any) => p.text).join("\n\n") || "";
+        const strippedText = stripActionBlocks(fullText);
+        let currentIndex = 0;
+
+        const timer = setInterval(async () => {
+          if (currentIndex <= strippedText.length) {
+            setTypewriterText((prev) => ({
+              ...prev,
+              [msg.id]: strippedText.slice(0, currentIndex)
+            }));
+            currentIndex++;
+            // Auto-scroll during typewriter
+            const el = listRef.current;
+            if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+          } else {
+            clearInterval(timer);
+            delete typewriterTimers.current[msg.id];
+            
+            // Play TTS after typewriter finishes (only if audio is enabled)
+            if (msg.playTts && fullText && audioEnabled) {
+              try {
+                const ttsRes = await fetch("/api/tts", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ text: strippedText })
+                });
+                if (!ttsRes.ok || ttsRes.status === 204) return; // nada que reproducir
+                const ct = (ttsRes.headers.get("Content-Type") || "").toLowerCase();
+                if (!ct.includes("audio")) return;
+                const blob = await ttsRes.blob();
+                if (!blob || blob.size === 0) return;
+                const url = URL.createObjectURL(blob);
+                if (audioRef.current) {
+                  try { audioRef.current.pause(); } catch {}
+                  try { URL.revokeObjectURL(audioRef.current.src); } catch {}
+                }
+                const audio = new Audio();
+                audio.src = url;
+                audioRef.current = audio;
+                await audio.play().catch(() => {});
+              } catch {}
+            }
+          }
+        }, 10);
+
+        typewriterTimers.current[msg.id] = timer;
+      }
+    });
+
+    return () => {
+      Object.values(typewriterTimers.current).forEach(clearInterval);
+      typewriterTimers.current = {};
+    };
+  }, [messages, audioEnabled]);
+
+  const initRef = useRef(false);
+  useEffect(() => {
+    if (initRef.current) return;
+    initRef.current = true;
+    (async () => {
+      try {
+        setStatus("submitted");
+        const fa = getFaceAnalysis();
+        const uid = userId || undefined;
+        const isLoggedIn = Boolean(uid);
+        const payload = {
+          messages: [],
+          context: { userId: uid, isLoggedIn, userName: userName || undefined, faceAnalysis: fa },
+          modelMode
+        };
+        const res = await fetch("/api/agent/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        if (!res.ok) return;
+        const data = await res.json().catch(() => ({ messages: [] }));
+        const aiText = data?.messages?.[0]?.content ?? "";
+        if (aiText) {
+          const aiMsg = { id: `${Date.now()}-a`, role: "assistant", parts: [{ type: "text", text: aiText }], playTts: true };
+          setMessages((prev) => [...prev, aiMsg]);
+          try {
+            const m = aiText.match(/<makieye_action>([\s\S]*?)<\/makieye_action>/);
+            if (m && m[1]) {
+              const action = JSON.parse(m[1]);
+              if (action?.type === "set_phase" && typeof action.phase === "string") {
+                setFaceAnalysis({ phase: action.phase as any, showGuides: true });
+                emitLog({ type: "agent_action", text: `Agente estableció fase a ${action.phase}`, meta: action });
+              } else if (action?.type === "toggle_guides" && typeof action.enabled === "boolean") {
+                setFaceAnalysis({ showGuides: action.enabled });
+                emitLog({ type: action.enabled ? "guides_on" : "guides_off", text: action.enabled ? "Guias visibles" : "Guias ocultas", meta: action });
+              } else if (action?.type === "request_login") {
+                emitOpenLogin();
+              }
+            }
+          } catch {}
+        }
+      } finally {
+        setStatus("idle");
+      }
+    })();
+  }, []);
+
   const doSubmit = async () => {
     if (!input.trim()) return;
     try {
@@ -87,16 +202,17 @@ export default function AgentChatUI() {
       setMessages((prev) => [...prev, userMsg]);
       setLastError(null);
       const fa = getFaceAnalysis();
-      const userId = (() => {
-        try { return localStorage.getItem("makieye_user_id") || undefined; } catch { return undefined; }
-      })();
+      const uid = userId || undefined;
+      const isLoggedIn = Boolean(uid);
       const payload = {
         messages: [...messages, { role: "user", content: input }].map((m: any) => ({
           role: m.role === "assistant" ? "ai" : m.role,
           content: m.parts?.length ? m.parts.map((p: any) => p.text).join("\n\n") : (m.content ?? "")
         })),
         context: {
-          userId,
+          userId: uid,
+          isLoggedIn,
+          userName: userName || undefined,
           faceAnalysis: fa,
         },
         modelMode
@@ -119,7 +235,7 @@ export default function AgentChatUI() {
       }
       const data = await res.json().catch(() => ({ messages: [] }));
       const aiText = data?.messages?.[0]?.content ?? "";
-      const aiMsg = { id: `${Date.now()}-a`, role: "assistant", parts: [{ type: "text", text: aiText }] };
+      const aiMsg = { id: `${Date.now()}-a`, role: "assistant", parts: [{ type: "text", text: aiText }], playTts: true };
       setMessages((prev) => [...prev, aiMsg]);
 
       // Try parse and execute optional action block
@@ -138,29 +254,6 @@ export default function AgentChatUI() {
           }
         }
       } catch {}
-      // TTS playback via Worker proxy
-      if (aiText) {
-        try {
-          const ttsRes = await fetch("/api/tts", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ text: aiText })
-          });
-          if (ttsRes.ok) {
-            const blob = await ttsRes.blob();
-            const url = URL.createObjectURL(blob);
-            if (audioRef.current) {
-              try { audioRef.current.pause(); } catch {}
-              try { URL.revokeObjectURL(audioRef.current.src); } catch {}
-            }
-            const audio = new Audio();
-            audio.src = url;
-            audioRef.current = audio;
-            // Best-effort play
-            await audio.play().catch(() => {});
-          }
-        } catch {}
-      }
       setInput("");
     } finally {
       setBusy(false);
@@ -178,6 +271,16 @@ export default function AgentChatUI() {
     try { audioRef.current?.pause(); } catch {}
     setStatus("idle");
   };
+
+  // Stop audio when audioEnabled is toggled off
+  useEffect(() => {
+    if (!audioEnabled && audioRef.current) {
+      try { 
+        audioRef.current.pause();
+        audioRef.current.currentTime = 0;
+      } catch {}
+    }
+  }, [audioEnabled]);
 
   return (
     <div className="w-full h-full min-h-0 flex flex-col rounded-xl border border-neutral-700 bg-neutral-900/60 backdrop-blur-sm shadow-sm overflow-hidden">
@@ -220,10 +323,11 @@ export default function AgentChatUI() {
             .map((p: any) => (p && typeof p === "object" && "text" in p ? (p.text as string) ?? "" : ""));
           const raw = textParts.length > 0 ? textParts.join("\n\n") : "";
           const visible = isUser ? raw : stripActionBlocks(raw);
+          const displayText = isUser ? visible : (typewriterText[m.id] ?? "");
           return (
             <div key={m.id} data-message-id={m.id} className={`mb-2 flex ${isUser ? "justify-end" : "justify-start"}`}>
               <div className={`max-w-[85%] md:max-w-[80%] whitespace-pre-wrap rounded-lg border px-3 py-2 ${isUser ? "bg-blue-600/15 border-blue-400/40 text-blue-100" : "bg-neutral-900/70 border-neutral-600 text-neutral-200"}`}>
-                {isUser ? visible : highlightAssistant(visible)}
+                {isUser ? displayText : highlightAssistant(displayText)}
               </div>
             </div>
           );
@@ -248,7 +352,22 @@ export default function AgentChatUI() {
               className="placeholder:text-neutral-400 text-neutral-200 flex w-full rounded-md border border-neutral-600 bg-neutral-900/80 px-3 py-2 text-base md:text-sm transition-colors outline-none focus:ring-2 focus:ring-neutral-600 resize-none max-h-52 overflow-y-auto"
             />
 
-            <div className="p-2 flex items-center justify-end">
+            <div className="p-2 flex items-center justify-between gap-2">
+              {/* Audio toggle */}
+              <button
+                type="button"
+                onClick={() => setAudioEnabled(!audioEnabled)}
+                className="inline-flex items-center justify-center h-8 w-8 rounded-md border border-neutral-600 bg-neutral-900/50 text-neutral-300 hover:bg-neutral-800/60 hover:border-neutral-500 transition-colors"
+                aria-label={audioEnabled ? "Desactivar audio" : "Activar audio"}
+                title={audioEnabled ? "Desactivar audio" : "Activar audio"}
+              >
+                {audioEnabled ? (
+                  <Volume2 className="w-[18px] h-[18px]" />
+                ) : (
+                  <VolumeX className="w-[18px] h-[18px]" />
+                )}
+              </button>
+
               {/* Model toggle */}
               <div className="inline-flex items-center rounded-md overflow-hidden border border-neutral-600">
                 <button type="button" onClick={() => setModelMode("basic")} className={`px-2 py-1 text-[11px] ${modelMode === "basic" ? "bg-neutral-700 text-white" : "bg-neutral-900 text-neutral-300"}`}>No Plus</button>
@@ -264,7 +383,7 @@ export default function AgentChatUI() {
             aria-label="Enviar"
             title="Enviar"
           >
-            <PaperPlaneRight size={20} weight="fill" />
+            <Send className="w-5 h-5" />
           </button>
         </div>
       </form>
